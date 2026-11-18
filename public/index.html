@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#07111e">
+  <title>GPU 哨兵</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <section id="loginGate" class="login-gate" hidden>
+    <div class="login-card">
+      <div class="login-brand"><span class="brand-mark">◇</span><span>GPU 哨兵</span></div>
+      <p>登录后查看 GPU 状态并管理 AutoDL 子账户</p>
+      <form id="loginForm" autocomplete="on">
+        <label for="loginPassword">管理员密码</label>
+        <input id="loginPassword" type="password" autocomplete="current-password" required autofocus>
+        <button class="primary" type="submit">登录</button>
+        <small id="loginError" role="alert"></small>
+      </form>
+    </div>
+  </section>
+  <div id="app" class="shell" hidden>
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="GPU 哨兵首页"><span class="brand-mark">◇</span><span>GPU 哨兵</span></a>
+      <span class="env">模拟数据</span>
+      <nav>
+        <button class="nav-button" id="refreshButton">↻ <span>刷新</span></button>
+        <button class="nav-button" id="pauseButton">Ⅱ <span>暂停监控</span></button>
+        <a class="nav-button" href="#audit">▤ <span>审计日志</span></a>
+        <span class="operator">研究员 A⌄</span>
+      </nav>
+    </header>
+    <aside class="sidebar" aria-label="主导航">
+      <a class="active" href="#overview"><span>▦</span>监控总览</a>
+      <a href="#targets"><span>◇</span>监控目标</a>
+      <a href="#channels"><span>♧</span>通知渠道</a>
+      <a href="#safety"><span>⬡</span>安全控制</a>
+      <a href="#audit"><span>▤</span>审计日志</a>
+      <div class="side-status"><i></i><span>监控运行中</span><small id="sinceText">正在连接…</small></div>
+    </aside>
+    <main>
+      <section class="summary" id="overview">
+        <div><h1>检测到 <strong id="availableCount">—</strong> <span id="summarySuffix">个可用 GPU</span></h1><p>上次检测：<time id="lastChecked">—</time></p></div>
+        <button class="mobile-menu" aria-label="打开菜单">☰</button>
+      </section>
+
+      <div class="dashboard-grid">
+        <section class="panel targets" id="targets">
+          <div class="panel-title"><h2>监控目标 <span id="targetCount"></span></h2><span class="muted">状态变化时通知</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>目标名称</th><th>提供商</th><th>GPU 型号</th><th>地域</th><th>单价（元/小时）</th><th>可用性</th><th>最后检测</th><th>操作</th></tr></thead>
+              <tbody id="targetsBody"><tr><td colspan="8" class="empty">正在获取监控状态…</td></tr></tbody>
+            </table>
+          </div>
+          <div class="table-footer"><span id="targetSummary">—</span><span>实时轮询 · 仅状态变化通知</span></div>
+        </section>
+
+        <section class="panel timeline" id="audit">
+          <div class="panel-title"><h2>活动时间线</h2><span class="select">全部⌄</span></div>
+          <ol id="eventList"><li class="empty">尚无事件</li></ol>
+        </section>
+
+        <section class="approval-card" id="approvalCard" hidden>
+          <div class="approval-head"><div><h2>发现 <span id="approvalModel">GPU</span> 可用</h2><span>新发现</span></div></div>
+          <div class="approval-layout">
+            <dl>
+              <div><dt>目标</dt><dd id="approvalTarget">—</dd></div>
+              <div><dt>地域</dt><dd id="approvalRegion">—</dd></div>
+              <div><dt>预计单价</dt><dd class="price" id="approvalPrice">—</dd></div>
+              <div><dt>链接有效期</dt><dd id="approvalExpiry">—</dd></div>
+            </dl>
+            <div class="confirm-box">
+              <h3>⬡ 需要你的确认才能开机</h3>
+              <p>系统会在执行前重新确认库存和价格。一次性链接处理后立即失效。</p>
+              <div class="actions"><button class="secondary" data-decision="decline">暂不开机</button><button class="primary" data-decision="approve">确认开机</button></div>
+            </div>
+          </div>
+          <div class="approval-foot">⌁ 已生成手机确认链接 <button id="copyLink">复制链接</button></div>
+        </section>
+
+        <section class="settings-stack">
+          <div class="panel compact account-panel" id="accountBinding">
+            <div class="panel-title"><h2>AutoDL 子账号</h2><span id="accountState" class="muted">尚未绑定</span></div>
+            <div id="accountManagerContent" hidden>
+            <div class="account-session-bar"><span>管理员会话已登录</span><button id="adminLogout" type="button">退出登录</button></div>
+            <form id="accountForm" autocomplete="off">
+              <p class="account-help">绑定当前浏览器登录会话，只监控你选择的实例。Windows 使用 DPAPI；Docker/Linux 使用 AES-256-GCM 加密并持久化保存。</p>
+              <input id="accountId" type="hidden">
+              <label>子账户名称<input id="accountName" name="accountName" type="text" maxlength="60" placeholder="例如：训练子账号" required></label>
+              <label>Authorization<input id="accountAuthorization" name="authorization" type="password" autocomplete="off" required></label>
+              <label>Cookie<textarea id="accountCookie" name="cookie" rows="3" autocomplete="off" required></textarea></label>
+              <button class="primary account-submit" type="submit">验证当前账号</button>
+            </form>
+            <form id="instanceSelection" hidden>
+              <div class="instance-picker-head">选择要监控的实例</div>
+              <div id="instanceChoices" class="instance-choices"></div>
+              <button class="primary account-submit" type="submit">开始监控所选实例</button>
+            </form>
+            <div class="saved-accounts">
+              <div class="instance-picker-head">已保存的子账户</div>
+              <div id="savedAccountList"><p class="empty">正在读取本地账户库…</p></div>
+            </div>
+            </div>
+          </div>
+          <div class="panel compact" id="channels">
+            <div class="panel-title"><h2>通知渠道状态</h2><span class="muted">环境变量配置</span></div>
+            <div class="setting-row"><span>Server酱</span><strong id="serverChanStatus">检查中</strong><small>仅在新可用时发送</small></div>
+            <div class="notification-test-row"><button id="testNotificationButton" type="button">发送测试通知</button></div>
+            <div class="setting-row"><span>手机确认链接</span><strong class="ok">已启用</strong><small>10 分钟有效</small></div>
+          </div>
+          <div class="panel compact" id="safety">
+            <div class="panel-title"><h2>安全控制</h2><span>强制策略</span></div>
+            <div class="setting-row"><span>手动确认开机</span><strong class="ok">已启用</strong><small>不可绕过</small></div>
+            <div class="setting-row"><span>执行前二次校验</span><strong class="ok">已启用</strong><small>库存 + 价格</small></div>
+            <div class="setting-row"><span>自动关机</span><strong>已禁用</strong><small>不自动关机</small></div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

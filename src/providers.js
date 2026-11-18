@@ -1,0 +1,315 @@
+export class MockProvider {
+  constructor(targets) {
+    this.kind = 'mock';
+    this.targets = new Map(targets.map((target) => [target.id, { ...target }]));
+  }
+
+  async listAvailability() {
+    return [...this.targets.values()].map((target) => ({ ...target }));
+  }
+
+  async startInstance(targetId) {
+    const target = this.targets.get(targetId);
+    if (!target) throw new Error('目标不存在');
+    if (!target.available) throw new Error('GPU 已不可用，请重新检测');
+    target.available = false;
+    return { instanceId: `demo-${targetId}-${Date.now()}`, status: 'starting' };
+  }
+}
+
+export class ManagedProvider {
+  constructor() { this.kind = 'managed'; }
+  async listAvailability() { return []; }
+  async startInstance() { throw new Error('尚未绑定可用的 AutoDL 子账户'); }
+}
+
+export class HttpProvider {
+  constructor({ baseUrl, token }) {
+    if (!baseUrl) throw new Error('HTTP provider requires GPU_PROVIDER_BASE_URL');
+    this.baseUrl = baseUrl.replace(/\/$/, '');
+    this.headers = { 'content-type': 'application/json', authorization: `Bearer ${token}` };
+    this.kind = 'http';
+  }
+
+  async request(path, options = {}) {
+    const response = await fetch(`${this.baseUrl}${path}`, { ...options, headers: this.headers });
+    if (!response.ok) throw new Error(`Provider API ${response.status}`);
+    return response.json();
+  }
+
+  async listAvailability() {
+    const data = await this.request('/availability');
+    if (!Array.isArray(data.targets)) throw new Error('Provider response must contain targets[]');
+    return data.targets;
+  }
+
+  async startInstance(targetId) {
+    return this.request(`/targets/${encodeURIComponent(targetId)}/start`, {
+      method: 'POST',
+      body: JSON.stringify({ confirmed: true })
+    });
+  }
+}
+
+const AUTODL_GPU_NAMES = {
+  h800: 'H800 80GB',
+  'v-48g': '4090 48GB',
+  'pro6000-p': 'RTX PRO 6000 96GB',
+  'v-32g-p': '4080(S) 32GB',
+  'v-48g-350w': '3090 48GB',
+  '5090-p': 'RTX 5090 32GB',
+  '4090D': 'RTX 4090D'
+};
+
+export class AutoDLProProvider {
+  constructor({ token, baseUrl = 'https://api.autodl.com', instanceUuids = [], overrides = {}, startCommand = '', fetchImpl = fetch }) {
+    if (!token) throw new Error('AutoDL Pro provider requires AUTODL_TOKEN');
+    this.kind = 'autodl-pro';
+    this.token = token;
+    this.baseUrl = baseUrl.replace(/\/$/, '');
+    this.instanceUuids = new Set(instanceUuids);
+    this.overrides = overrides;
+    this.startCommand = startCommand;
+    this.fetch = fetchImpl;
+  }
+
+  async request(path, body) {
+    const response = await this.fetch(`${this.baseUrl}${path}`, {
+      method: 'POST',
+      headers: { authorization: this.token, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(12_000)
+    });
+    let data;
+    try { data = await response.json(); } catch { throw new Error(`AutoDL API 返回了非 JSON 响应（HTTP ${response.status}）`); }
+    if (!response.ok || data.code !== 'Success') {
+      const message = data?.msg || data?.code || `HTTP ${response.status}`;
+      throw new Error(`AutoDL API 请求失败：${message}`);
+    }
+    return data;
+  }
+
+  async listInstances() {
+    const items = [];
+    let pageIndex = 1;
+    let maxPage = 1;
+    do {
+      const response = await this.request('/api/v1/dev/instance/pro/list', { page_index: pageIndex, page_size: 100 });
+      const page = response.data || {};
+      items.push(...(Array.isArray(page.list) ? page.list : []));
+      maxPage = Math.max(1, Number(page.max_page || 1));
+      pageIndex += 1;
+    } while (pageIndex <= maxPage && pageIndex <= 100);
+    return items;
+  }
+
+  mapInstance(instance) {
+    const override = this.overrides[instance.uuid] || {};
+    const status = String(instance.status || 'unknown').toLowerCase();
+    const canRequestStart = status === 'stopped';
+    return {
+      id: instance.uuid,
+      name: override.name || instance.name || instance.uuid,
+      provider: 'AutoDL Pro',
+      model: override.model || AUTODL_GPU_NAMES[instance.gpu_spec_uuid] || instance.gpu_spec_uuid || 'GPU',
+      region: override.region || instance.region_name || instance.region_sign || '自动调度',
+      price: Number(override.price || 0),
+      available: canRequestStart,
+      availabilityLabel: canRequestStart ? '可确认开机' : (status === 'running' ? '运行中' : status),
+      instanceStatus: status,
+      gpuAmount: Number(instance.req_gpu_amount || 1),
+      statusAt: instance.status_at || null
+    };
+  }
+
+  async listAvailability() {
+    return (await this.listInstances())
+      .filter((instance) => this.instanceUuids.size === 0 || this.instanceUuids.has(instance.uuid))
+      .map((instance) => this.mapInstance(instance));
+  }
+
+  async startInstance(targetId) {
+    if (this.instanceUuids.size > 0 && !this.instanceUuids.has(targetId)) throw new Error('实例不在 AutoDL 允许列表中');
+    const latest = (await this.listAvailability()).find((target) => target.id === targetId);
+    if (!latest) throw new Error('AutoDL Pro 实例不存在或不在允许列表中');
+    if (latest.instanceStatus !== 'stopped') throw new Error(`实例当前状态为 ${latest.availabilityLabel}，未执行开机`);
+    const body = { instance_uuid: targetId, payload: 'gpu' };
+    if (this.startCommand) body.start_command = this.startCommand;
+    const response = await this.request('/api/v1/dev/instance/pro/power_on', body);
+    return { instanceId: targetId, status: 'starting', requestId: response.request_id || '' };
+  }
+}
+
+function firstValue(object, keys, fallback = undefined) {
+  for (const key of keys) {
+    if (object?.[key] !== undefined && object[key] !== null && object[key] !== '') return object[key];
+  }
+  return fallback;
+}
+
+export class AutoDLStandardProvider {
+  constructor({ authorization, cookie = '', baseUrl = 'https://www.autodl.com', instanceListPath = '/api/v1/sub_user/instance', machineListPath = '/api/v1/sub_user/user/machine/list', powerOnPath = '/api/v1/sub_user/instance/power_on', referer = 'https://www.autodl.com/console/instance/list', instanceUuids = [], overrides = {}, fetchImpl = fetch }) {
+    if (!authorization) throw new Error('AutoDL standard provider requires AUTODL_WEB_AUTHORIZATION');
+    if (!instanceUuids.length) throw new Error('AutoDL standard provider requires AUTODL_STANDARD_INSTANCE_UUIDS allowlist');
+    this.kind = 'autodl-standard';
+    this.authorization = authorization;
+    this.cookie = cookie;
+    this.baseUrl = baseUrl.replace(/\/$/, '');
+    this.instanceListPath = instanceListPath.startsWith('/') ? instanceListPath : `/${instanceListPath}`;
+    this.machineListPath = machineListPath.startsWith('/') ? machineListPath : `/${machineListPath}`;
+    this.powerOnPath = powerOnPath.startsWith('/') ? powerOnPath : `/${powerOnPath}`;
+    this.referer = referer;
+    this.instanceUuids = new Set(instanceUuids);
+    this.overrides = overrides;
+    this.fetch = fetchImpl;
+  }
+
+  async request(path, body) {
+    const response = await this.fetch(`${this.baseUrl}${path}`, {
+      method: 'POST',
+      headers: {
+        authorization: this.authorization,
+        ...(this.cookie ? { cookie: this.cookie } : {}),
+        'content-type': 'application/json;charset=UTF-8',
+        'user-agent': 'Mozilla/5.0 GPU-Sentinel/0.1',
+        origin: new URL(this.baseUrl).origin,
+        referer: this.referer
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(12_000)
+    });
+    let data;
+    try { data = await response.json(); } catch { throw new Error(`AutoDL 网页接口返回了非 JSON 响应（HTTP ${response.status}）`); }
+    if (!response.ok || data.code !== 'Success') {
+      const message = data?.msg || data?.code || `HTTP ${response.status}`;
+      throw new Error(`AutoDL 网页接口请求失败：${message}`);
+    }
+    return data;
+  }
+
+  async listAccountInstances() {
+    const response = await this.request(this.instanceListPath, {
+      date_from: '', date_to: '', page_index: 1, page_size: 100, status: [], charge_type: []
+    });
+    return Array.isArray(response.data?.list) ? response.data.list : [];
+  }
+
+  async listSelectableInstances() {
+    return (await this.listAccountInstances()).map((instance) => {
+      const details = this.details(instance);
+      return {
+        id: instance.uuid,
+        name: instance.machine_alias || instance.name || instance.uuid,
+        status: String(instance.status || 'unknown').toLowerCase(),
+        model: details.gpuType || 'GPU',
+        region: instance.region_name || instance.region_sign || details.regionSigns.join(',') || '未知地区'
+      };
+    });
+  }
+
+  details(instance) {
+    const override = this.overrides[instance.uuid] || {};
+    const gpuInfo = instance.gpu_info || instance.gpu || {};
+    const regionValue = override.regionSigns || firstValue(instance, ['region_sign_list', 'region_signs', 'region_sign'], []);
+    const regionSigns = Array.isArray(regionValue) ? regionValue : (regionValue ? [regionValue] : []);
+    return {
+      machineId: override.machineId || firstValue(instance, ['machine_id', 'machine_uuid']),
+      gpuType: override.gpuType || firstValue(instance, ['gpu_type_name', 'gpu_name', 'gpu_alias_name'], firstValue(gpuInfo, ['gpu_type_name', 'gpu_name', 'alias_name'])),
+      gpuAmount: Number(override.gpuAmount || firstValue(instance, ['req_gpu_amount', 'gpu_num', 'gpu_amount'], 1)),
+      regionSigns,
+      price: Number(override.price || firstValue(instance, ['payg_price', 'price'], 0))
+    };
+  }
+
+  async machineHasCapacity(details) {
+    if (!details.machineId || !details.regionSigns.length) {
+      return { available: false, reason: '缺少机器或地区信息，请配置覆盖项' };
+    }
+    const response = await this.request(this.machineListPath, {
+      charge_type: 'payg',
+      chip_corp: [],
+      cpu_arch: [],
+      date_from: '',
+      date_range: '',
+      date_to: '',
+      default_order: true,
+      gpu_idle_num: details.gpuAmount,
+      gpu_idle_type: '',
+      gpu_type_name: details.gpuType ? [details.gpuType] : [],
+      instance_disk_size_order: '',
+      machine_tag_name: [],
+      mount_net_disk: false,
+      page_index: 1,
+      page_size: 100,
+      pay_price_order: '',
+      region_sign: '',
+      region_sign_list: details.regionSigns
+    });
+    const machines = Array.isArray(response.data?.list) ? response.data.list : [];
+    const ownMachine = machines.find((machine) => machine.machine_id === details.machineId);
+    const idle = Number(ownMachine?.gpu_idle_num || 0);
+    return { available: idle >= details.gpuAmount, idle, found: Boolean(ownMachine) };
+  }
+
+  async listAvailability() {
+    const instances = (await this.listAccountInstances()).filter((instance) => this.instanceUuids.has(instance.uuid));
+    const targets = [];
+    for (const instance of instances) {
+      const status = String(instance.status || 'unknown').toLowerCase();
+      const isStopped = status === 'stopped' || status === 'shutdown';
+      const details = this.details(instance);
+      let availability = { available: false };
+      if (isStopped) availability = await this.machineHasCapacity(details);
+      const price = details.price >= 100 ? details.price / 1000 : details.price;
+      targets.push({
+        id: instance.uuid,
+        name: this.overrides[instance.uuid]?.name || instance.machine_alias || instance.name || instance.uuid,
+        provider: 'AutoDL 普通实例',
+        model: details.gpuType || 'GPU',
+        region: instance.region_name || instance.region_sign || details.regionSigns.join(',') || '未知地区',
+        price,
+        available: isStopped && availability.available,
+        availabilityLabel: status === 'running' ? '运行中' : !isStopped ? status : (availability.available ? `原机器空闲 ${availability.idle} 卡` : '原机器暂无空闲卡'),
+        instanceStatus: status,
+        machineId: details.machineId,
+        gpuAmount: details.gpuAmount,
+        regionSigns: details.regionSigns
+      });
+    }
+    return targets;
+  }
+
+  async startInstance(targetId) {
+    if (!this.instanceUuids.has(targetId)) throw new Error('实例不在 AutoDL 允许列表中');
+    const latest = (await this.listAvailability()).find((target) => target.id === targetId);
+    if (!latest) throw new Error('AutoDL 实例不存在或网页授权已失效');
+    if (latest.instanceStatus !== 'stopped' && latest.instanceStatus !== 'shutdown') throw new Error(`实例当前状态为 ${latest.availabilityLabel}，未执行开机`);
+    if (!latest.available) throw new Error('原机器当前没有足够空闲 GPU，未执行开机');
+    const response = await this.request(this.powerOnPath, { instance_uuid: targetId, payload: 'gpu' });
+    return { instanceId: targetId, status: 'starting', requestId: response.request_id || '' };
+  }
+}
+
+export function createProvider(config) {
+  if (config.provider === 'managed') return new ManagedProvider();
+  if (config.provider === 'autodl-standard') return new AutoDLStandardProvider({
+    authorization: config.autoDlWebAuthorization,
+    cookie: config.autoDlWebCookie,
+    baseUrl: config.autoDlStandardBaseUrl,
+    instanceListPath: config.autoDlStandardInstanceListPath,
+    machineListPath: config.autoDlStandardMachineListPath,
+    powerOnPath: config.autoDlStandardPowerOnPath,
+    referer: config.autoDlStandardReferer,
+    instanceUuids: config.autoDlStandardInstanceUuids,
+    overrides: config.autoDlStandardOverrides
+  });
+  if (config.provider === 'autodl-pro') return new AutoDLProProvider({
+    token: config.autoDlToken,
+    baseUrl: config.autoDlApiBaseUrl,
+    instanceUuids: config.autoDlInstanceUuids,
+    overrides: config.autoDlOverrides,
+    startCommand: config.autoDlStartCommand
+  });
+  if (config.provider === 'http') return new HttpProvider({ baseUrl: config.providerBaseUrl, token: config.providerToken });
+  return new MockProvider(config.targets);
+}

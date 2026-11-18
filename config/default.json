@@ -1,0 +1,12 @@
+{
+  "targets": [
+    { "id": "r1-prod-4090", "name": "r1-prod-4090", "provider": "云算力 A", "model": "RTX 4090", "region": "华东-上海", "price": 2.8, "available": true },
+    { "id": "r1-prod-a100", "name": "r1-prod-a100", "provider": "云算力 A", "model": "A100 80GB", "region": "华东-上海", "price": 8.6, "available": false },
+    { "id": "r2-prod-4090", "name": "r2-prod-4090", "provider": "云算力 B", "model": "RTX 4090", "region": "华南-广州", "price": 2.6, "available": true },
+    { "id": "r2-prod-a6000", "name": "r2-prod-a6000", "provider": "云算力 B", "model": "A6000 48GB", "region": "华南-广州", "price": 3.9, "available": false },
+    { "id": "r3-test-3090", "name": "r3-test-3090", "provider": "云算力 C", "model": "RTX 3090", "region": "华北-北京", "price": 1.8, "available": false },
+    { "id": "r3-test-a100", "name": "r3-test-a100", "provider": "云算力 C", "model": "A100 40GB", "region": "华北-北京", "price": 6.2, "available": false },
+    { "id": "r4-exp-4090", "name": "r4-exp-4090", "provider": "云算力 D", "model": "RTX 4090", "region": "西南-成都", "price": 2.7, "available": false },
+    { "id": "r4-exp-a6000", "name": "r4-exp-a6000", "provider": "云算力 D", "model": "A6000 48GB", "region": "西南-成都", "price": 3.8, "available": false }
+  ]
+}

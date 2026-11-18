@@ -1,0 +1,13 @@
+.git
+.gitignore
+.env
+.env.*
+!.env.server.example
+node_modules
+npm-debug.log*
+tests
+docs
+*.log
+*.png
+*.zip
+*.tar*
