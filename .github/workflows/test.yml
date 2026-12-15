@@ -30,14 +30,23 @@ jobs:
       - run: npm run check
       - run: npm test
       - if: runner.os == 'Windows'
-        name: Install shortcuts twice in an empty directory
+        name: Install shortcuts twice with Unicode project and destination paths
         shell: pwsh
         run: |
-          $folder = New-Item -Type Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString()))
-          ./scripts/install-shortcuts.ps1 -Destination $folder.FullName
-          ./scripts/install-shortcuts.ps1 -Destination $folder.FullName
-          $links = @(Get-ChildItem -LiteralPath $folder.FullName -Filter '*.lnk')
-          if ($links.Count -ne 2) { throw 'Expected two shortcuts' }
+          $project = New-Item -Type Directory -Path (Join-Path $env:RUNNER_TEMP ("算力云 GPU " + [guid]::NewGuid()))
+          $folder = New-Item -Type Directory -Path (Join-Path $project.FullName '桌面')
+          Copy-Item -LiteralPath ./scripts -Destination $project.FullName -Recurse
+          $installer = Join-Path $project.FullName 'scripts/install-shortcuts.ps1'
+          & $installer -Destination $folder.FullName
+          $before = Get-ChildItem -LiteralPath $folder.FullName -Filter '*.lnk'
+          if ($before.Count -ne 2) { throw 'Expected two shortcuts' }
+          $hashes = $before | Get-FileHash
+          & $installer -Destination $folder.FullName
+          $after = Get-ChildItem -LiteralPath $folder.FullName -Filter '*.lnk'
+          if (Compare-Object $hashes ($after | Get-FileHash) -Property Path,Hash) { throw 'Shortcuts changed' }
+          foreach ($name in '启动 GPU 哨兵.lnk', '停止 GPU 哨兵.lnk') {
+            if ($name -notin $after.Name) { throw "Missing shortcut: $name" }
+          }
       - if: runner.os == 'Linux'
         run: npm run check:secrets -- --history
       - if: runner.os == 'Linux'
