@@ -11,4 +11,14 @@ master.key
 *.key
 *.zip
 *.log
+*.lnk
+*.bak
+*.tar
+*.tar.gz
+*.tgz
+*.pfx
+*.p12
+accounts.json.*
+master.key.*
+.taste-skill/
 .DS_Store

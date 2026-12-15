@@ -1,12 +1,8 @@
 {
   "targets": [
-    { "id": "r1-prod-4090", "name": "r1-prod-4090", "provider": "云算力 A", "model": "RTX 4090", "region": "华东-上海", "price": 2.8, "available": true },
-    { "id": "r1-prod-a100", "name": "r1-prod-a100", "provider": "云算力 A", "model": "A100 80GB", "region": "华东-上海", "price": 8.6, "available": false },
-    { "id": "r2-prod-4090", "name": "r2-prod-4090", "provider": "云算力 B", "model": "RTX 4090", "region": "华南-广州", "price": 2.6, "available": true },
-    { "id": "r2-prod-a6000", "name": "r2-prod-a6000", "provider": "云算力 B", "model": "A6000 48GB", "region": "华南-广州", "price": 3.9, "available": false },
-    { "id": "r3-test-3090", "name": "r3-test-3090", "provider": "云算力 C", "model": "RTX 3090", "region": "华北-北京", "price": 1.8, "available": false },
-    { "id": "r3-test-a100", "name": "r3-test-a100", "provider": "云算力 C", "model": "A100 40GB", "region": "华北-北京", "price": 6.2, "available": false },
-    { "id": "r4-exp-4090", "name": "r4-exp-4090", "provider": "云算力 D", "model": "RTX 4090", "region": "西南-成都", "price": 2.7, "available": false },
-    { "id": "r4-exp-a6000", "name": "r4-exp-a6000", "provider": "云算力 D", "model": "A6000 48GB", "region": "西南-成都", "price": 3.8, "available": false }
+    { "id": "demo-train", "name": "训练机 A", "provider": "模拟实例", "model": "RTX 4090", "gpuAmount": 1, "region": "华东区", "price": 2.8, "instanceStatus": "shutdown", "available": true, "availabilityLabel": "原机器空闲 2 卡" },
+    { "id": "demo-inference", "name": "推理机 B", "provider": "模拟实例", "model": "RTX 3080 Ti", "gpuAmount": 1, "region": "华北区", "price": 1.2, "instanceStatus": "running", "available": false, "availabilityLabel": "运行中" },
+    { "id": "demo-eval", "name": "评估机 C", "provider": "模拟实例", "model": "RTX 5090", "gpuAmount": 2, "region": "西南区", "price": 6.2, "instanceStatus": "shutdown", "available": false, "availabilityLabel": "原机器暂无空闲卡" },
+    { "id": "demo-render", "name": "渲染机 D", "provider": "模拟实例", "model": "A100 80GB", "gpuAmount": 1, "region": "华南区", "price": 8.6, "instanceStatus": "starting", "available": false, "availabilityLabel": "开机中" }
   ]
 }

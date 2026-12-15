@@ -1,57 +1,49 @@
-# GPU 哨兵
+# GPU 哨兵 · GPU Sentinel
 
-GPU 哨兵是一个自托管工具，用来监控**自己账户下已经关机的 AutoDL 实例**。原机器有足够空闲 GPU 时，可以通过 Server酱或 Webhook 收到通知；打开手机链接，输入管理员密码后，再决定是否开机。
+[English](README_EN.md) · [Windows](docs/windows.md) · [Docker / 1Panel](docs/deployment.md) · [账号接入](docs/providers.md) · [通知设置](docs/notifications.md) · [常见问题](docs/faq.md)
 
-它不会抢租新实例、迁移机器、自动开机或自动关机。真实开机由 AutoDL 执行，可能开始计费。
+关掉 AutoDL 实例后，原机器的 GPU 可能被别人占用。GPU 哨兵在你的电脑或服务器上定期查询**原机器**，空卡数满足需求时通知你，由你决定是否开机。
 
-![GPU 哨兵桌面总览（模拟数据）](docs/implementation-desktop.png)
+它只操作你已有的实例，不抢租、不迁移、不自动开关机。**收到提醒不代表已预留 GPU。确认开机后可能开始计费。**
 
-[移动端总览](docs/implementation-mobile.png) · [手机确认开机界面](docs/implementation-mobile-approval.png)
+![模拟监控台：查看实例型号、卡数、运行状态和开机确认](docs/implementation-desktop.png)
 
-## 先在本地试用
+[手机监控台与开机确认](docs/implementation-mobile.png) · [手机通知与安全页](docs/notifications-mobile.png)
 
-需要 Node.js 20 或更高版本，无需安装 npm 依赖。已有源码时，在项目根目录打开一个未配置真实云服务凭证的终端：
+## 先试用，不用填密钥
 
-**Windows PowerShell**
-
-```powershell
-$env:GPU_PROVIDER = 'mock'
-$env:ACCOUNT_STORE_PATH = Join-Path ([IO.Path]::GetTempPath()) ("gpu-sentinel-demo-" + [guid]::NewGuid().ToString("N") + "/accounts.json")
-node src/server.js
-```
-
-**Linux / macOS**
+安装 Node.js 22 或 24。下载并解压源码，在包含 `package.json` 的目录打开终端。项目没有第三方运行依赖，不需要 `npm install`。
 
 ```bash
-demo_dir="$(mktemp -d)"
-GPU_PROVIDER=mock ACCOUNT_STORE_PATH="$demo_dir/accounts.json" node src/server.js
+npm run demo
 ```
 
-打开 <http://127.0.0.1:8787>。在一个可用目标上点「查看确认 → 确认开机」，只会生成模拟实例编号，不会请求 AutoDL。上面的临时账户路径用来防止程序恢复先前保存的真实账户。按 Ctrl+C 停止试用；不要在试用页面填入真实账户凭证。
+打开 <http://127.0.0.1:8788>，在「训练机 A」旁点「查看确认」，再试「确认开机」或「暂不开机」。演示只操作内存中的模拟数据，不读取已保存账号、不绑定真实账号，也不发通知。按 Ctrl+C 退出。若 PowerShell 不允许执行 npm 脚本，可直接运行 `node src/server.js --demo`。
 
-## 部署到服务器
+## 监控自己的实例
 
-- [Docker Compose / 1Panel 部署指南](docs/deployment.md)：适合长期监控和手机开机，覆盖管理员登录、HTTPS、通知、升级备份和排查。
-- [AutoDL 接入与其他提供商](docs/providers.md)：普通实例子账户、Pro API、通用 HTTP 网关，以及各模式的限制。
+| 需求 | 从这里开始 |
+| --- | --- |
+| 电脑常开，手机收通知，电脑确认开机 | [Windows 本机运行与桌面快捷方式](docs/windows.md)，使用 `.env.local` 和 8787 端口 |
+| 电脑关机后也要监控，手机直接确认 | [Docker Compose / 1Panel](docs/deployment.md)，使用 `.env.server`、HTTPS 和管理员登录 |
+| Linux / macOS 本机前台运行 | 将 [本机模板](.env.example) 另存为 `.env.local`，设置 `GPU_PROVIDER=managed`，执行 `node --env-file=.env.local src/server.js`，打开 <http://127.0.0.1:8787> |
 
-推荐用 Docker Compose 部署。默认服务端口映射到宿主机的 `127.0.0.1:8787`，由 HTTPS 反向代理对外提供访问。上线前替换管理员密码和独立密钥，保持 `LOCAL_ADMIN_BYPASS=false`。
+1. **绑定账号。** 在「账号管理」选择主账号或子账号，按[接入指南](docs/providers.md)填写本人 AutoDL 网页会话，验证后勾选实例并保存。不要填写 AutoDL 登录密码。
+2. **核对监控范围。** 可以保存多个账号，同时只监控当前激活的一个。监控台展示当前账号的所有可见实例，包括 GPU 型号、卡数、地区和运行状态。未勾选的实例只读，不查库存、不提醒、不能在哨兵中开机。
+3. **选通知渠道。** 在服务所在机器的私有配置中设置 [Bark、Server酱或 Webhook](docs/notifications.md)，重启后在「通知与安全」发送测试通知。不配置推送也能在网页查看结果。
+4. **确认开机。** 只有点击「确认开机」后，哨兵才重新核对可用性和价格并提交请求。确认项生成后 10 分钟内有效；重启或切换账号会使旧链接失效。手机远程确认需要可访问的 HTTPS 站点，仅监听本机时请在电脑上确认。
 
-## 监控和通知怎么工作
+## 提醒规则与限制
 
-1. **选实例**：绑定 AutoDL 子账户，只监控勾选的实例。可以保存多个账户，但同一时间只监控当前激活的账户。
-2. **等空闲**：默认每 30 秒轮询。普通实例处于关机状态时，才查询原机器的空闲卡数；同地区其他机器有卡也不会触发。
-3. **收通知**：在启用通知的检测中，目标首次出现且可用，或从不可用变为可用时，才尝试推送。持续可用不会每 30 秒重复提醒；手动绑定或切换账户时的首次检测只生成确认项，不推送。
-4. **决定是否开机**：确认链接有效期 10 分钟。线上需要管理员登录；确认时重新核对适配器返回的状态和价格，随后才提交开机请求。发现空闲不代表预留了 GPU，最终以 AutoDL 的结果为准。
+- 默认每 **10 秒**检测一次；上轮未结束时跳过本轮。普通实例只在已关机时查询原机器，不会把其他机器上的空卡算进来。
+- **每台机器单独计时**：A 机刚提醒过，B 机新出现空卡仍会立即提醒。同轮多个目标合并通知。同一机器至少隔 5 分钟再尝试推送，失败也计入间隔；到时仍有卡才再次提醒。
+- 普通实例依赖非官方网页接口，可能因会话过期、权限或平台变更而失效。实例列表支持翻页，库存查询只看筛选后的第一页，可能漏报。Pro 模式只根据实例状态判断能否提交请求，不能证明有空卡。
+- 活动日志和开机确认项仅保存在内存里。正式服务会恢复上次激活的账号；单独设置 `GPU_PROVIDER=mock` 不能代替隔离演示。
 
-普通容器实例使用**非官方网页接口兼容模式**，登录会话过期或平台变更后可能失效。Pro 模式读取的是实例状态，**不代表实际有空闲 GPU**。活动时间线和确认链接只在进程内保存，不是持久审计记录。
+## 已经在用旧版？
 
-## 开发与验证
+升级前先[备份账号库并核对新配置要求](docs/deployment.md#6-升级与备份)。请勿用模板覆盖真实配置或随意更换加密密钥。不要把 `.env.local`、`.env.server`、账号库、Cookie、推送地址或确认链接放进 Git、截图或 Issue。
 
-```bash
-npm test
-npm run check
-```
+[更新记录](CHANGELOG.md) · [安全与隐私](SECURITY.md) · [贡献指南与测试](CONTRIBUTING.md) · [MIT 许可](LICENSE)
 
-后端和提供商适配器在 `src/`，网页在 `public/`，模拟目标在 [config/default.json](config/default.json)，测试在 `tests/`。
-
-这个项目与 AutoDL 无隶属关系。工作流参考了 [autodl-gpu-monitor](https://github.com/Jiayi-Fu/autodl-gpu-monitor)、[runpodctl](https://github.com/runpod/runpodctl) 和 [Linux-server-Telegram-bot](https://github.com/Made-By-Adem/Linux-server-Telegram-bot)。仓库目前未指定开源许可证。
+GPU 哨兵是独立项目，与 AutoDL 无隶属关系。工作流参考了 [autodl-gpu-monitor](https://github.com/Jiayi-Fu/autodl-gpu-monitor)、[runpodctl](https://github.com/runpod/runpodctl) 和 [Linux-server-Telegram-bot](https://github.com/Made-By-Adem/Linux-server-Telegram-bot)。

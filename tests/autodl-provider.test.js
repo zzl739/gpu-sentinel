@@ -31,6 +31,19 @@ test('AutoDL Pro maps stopped instances to manually startable targets', async ()
   assert.equal(calls[0].options.headers.authorization, 'test-token');
 });
 
+test('AutoDL Pro keeps unselected instances visible but not startable', async () => {
+  const provider = new AutoDLProProvider({
+    token: 'test-token', instanceUuids: ['selected'],
+    fetchImpl: async () => response({ code: 'Success', data: { list: [
+      { uuid: 'selected', status: 'running' }, { uuid: 'other', status: 'stopped' }
+    ], max_page: 1 } })
+  });
+  const { targets, unmonitoredInstances } = await provider.listDashboard();
+  assert.deepEqual(targets.map(item => item.id), ['selected']);
+  assert.deepEqual(unmonitoredInstances.map(item => [item.id, item.instanceStatus]), [['other', 'stopped']]);
+  assert.equal(unmonitoredInstances[0].available, undefined);
+});
+
 test('AutoDL Pro power-on rechecks state and calls official endpoint', async () => {
   const calls = [];
   const provider = new AutoDLProProvider({

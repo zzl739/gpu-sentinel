@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AutoDLStandardProvider } from '../src/providers.js';
+import { AutoDLStandardProvider, createProvider } from '../src/providers.js';
+import { Monitor } from '../src/monitor.js';
 
 function ok(data) { return { ok: true, status: 200, async json() { return data; } }; }
 
@@ -22,6 +23,67 @@ function providerFixture({ status = 'stopped', idle = 1 } = {}) {
   });
   return { provider, calls };
 }
+
+test('account pages show all instances but only selected ones receive inventory checks, notifications and approvals', async () => {
+  const pages = [], notifications = [];
+  let inventoryChecks = 0;
+  const provider = new AutoDLStandardProvider({
+    authorization: 'fixture', instanceUuids: ['selected'],
+    fetchImpl: async (url, options) => {
+      if (url.endsWith('/instance')) {
+        const page = JSON.parse(options.body).page_index;
+        pages.push(page);
+        const list = page === 1
+          ? [{ uuid: 'other', status: 'shutdown', machine_id: 'not-selected', region_sign: 'west-B', password: 'private' }]
+          : [{ uuid: 'active', status: 'RUNNING' }, { uuid: 'selected', status: 'shutdown', machine_id: 'own', region_sign: 'west-B' }];
+        return ok({ code: 'Success', data: { list, max_page: 2 } });
+      }
+      assert.ok(url.endsWith('/machine/list'));
+      inventoryChecks++;
+      return ok({ code: 'Success', data: { list: [{ machine_id: 'own', gpu_idle_num: 1 }] } });
+    }
+  });
+  const monitor = new Monitor({
+    provider, publicBaseUrl: 'http://localhost', pollIntervalMs: 10000,
+    notifier: {
+      status: () => ({ bark: true }),
+      async sendAvailabilities(items) {
+        notifications.push(...items.map(item => item.target.id));
+        return { succeeded: 1 };
+      }
+    }
+  });
+  const snapshot = await monitor.check();
+  assert.deepEqual(pages, [1, 2]);
+  assert.equal(inventoryChecks, 1);
+  assert.deepEqual(snapshot.unmonitoredInstances.map(item => [item.id, item.instanceStatus]), [['other', 'shutdown'], ['active', 'running']]);
+  assert.doesNotMatch(JSON.stringify(snapshot.unmonitoredInstances), /private|not-selected|available/);
+  assert.deepEqual(snapshot.approvals.map(item => item.targetId), ['selected']);
+  assert.deepEqual(notifications, ['selected']);
+  await assert.rejects(provider.startInstance('other'), /允许列表/);
+});
+
+test('snapshot GPU names appear in selection and dashboard without changing inventory filters', async () => {
+  const provider = new AutoDLStandardProvider({
+    accountType: 'main', authorization: 'fixture', instanceUuids: ['selected'],
+    fetchImpl: async (url, options) => {
+      if (url.endsWith('/instance')) return ok({ code: 'Success', data: { list: [
+        { uuid: 'selected', status: 'shutdown', machine_id: 'own', region_sign: 'west-B', snapshot_gpu_alias_name: ' RTX 3080 Ti ', req_gpu_amount: 2 },
+        { uuid: 'active', status: 'running', snapshot_gpu_alias_name: 'RTX 3080' },
+        { uuid: 'other', status: 'running', snapshot_gpu_alias_name: '  ' }
+      ] } });
+      assert.deepEqual(JSON.parse(options.body).gpu_type_name, []);
+      return ok({ code: 'Success', data: { list: [{ machine_id: 'own', gpu_idle_num: 2 }] } });
+    }
+  });
+  const choices = await provider.listSelectableInstances();
+  assert.deepEqual(choices.map(item => item.model), ['RTX 3080 Ti', 'RTX 3080', 'GPU']);
+  const { targets, unmonitoredInstances } = await provider.listDashboard();
+  assert.equal(targets[0].model, 'RTX 3080 Ti');
+  assert.equal(targets[0].gpuAmount, 2);
+  assert.equal(targets[0].available, true);
+  assert.equal(unmonitoredInstances[0].model, 'RTX 3080');
+});
 
 test('standard instance checks only its original machine when stopped', async () => {
   const { provider, calls } = providerFixture();
@@ -84,4 +146,38 @@ test('standard power-on rechecks capacity and uses GPU payload', async () => {
   assert.equal(result.requestId, 'request-1');
   assert.match(calls[2].url, /\/api\/v1\/sub_user\/instance\/power_on$/);
   assert.deepEqual(calls[2].body, { instance_uuid: 'instance-1', payload: 'gpu' });
+});
+
+test('main account uses its own routes, forwards AppVersion, and never falls back to a sub-account', async () => {
+  const provider = createProvider({
+    provider: 'autodl-standard',
+    autoDlStandardAccountType: 'main',
+    autoDlWebAuthorization: 'fixture-main-auth',
+    autoDlWebAppVersion: 'v0.0.1',
+    autoDlStandardInstanceUuids: ['main-1'],
+    autoDlStandardInstanceListPath: '/legacy-sub-list',
+    autoDlStandardPowerOnPath: '/legacy-sub-power-on'
+  });
+  const calls = [];
+  provider.fetch = async (url, options) => {
+    const { pathname } = new URL(url);
+    calls.push(pathname);
+    assert.equal(options.headers.appversion, 'v0.0.1');
+    assert.equal(options.headers.cookie, undefined);
+    if (pathname === '/api/v1/instance') {
+      return ok({ code: 'Success', data: { list: [{ uuid: 'main-1', status: 'shutdown', machine_id: 'own', region_sign: 'west-B', req_gpu_amount: 2 }] } });
+    }
+    if (pathname === '/api/v1/user/machine/list') {
+      return ok({ code: 'Success', data: { list: [{ machine_id: 'other', gpu_idle_num: 10 }, { machine_id: 'own', gpu_idle_num: 2 }] } });
+    }
+    if (pathname === '/api/v1/instance/power_on') {
+      assert.deepEqual(JSON.parse(options.body), { instance_uuid: 'main-1' });
+      return ok({ code: 'Success', request_id: 'mock-main-start' });
+    }
+    assert.fail(`unexpected route: ${pathname}`);
+  };
+  await assert.rejects(provider.startInstance('other-instance'), /允许列表/);
+  assert.equal(calls.length, 0);
+  assert.equal((await provider.startInstance('main-1')).requestId, 'mock-main-start');
+  assert.deepEqual(calls, ['/api/v1/instance', '/api/v1/user/machine/list', '/api/v1/instance/power_on']);
 });

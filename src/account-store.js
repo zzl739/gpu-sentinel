@@ -59,7 +59,7 @@ export function encryptWithAesKey(value, key) {
 export function decryptWithAesKey(value, key) {
   if (!Buffer.isBuffer(key) || key.length !== 32) throw new Error('Linux 账户加密密钥必须为 32 字节');
   const parts = String(value).split(':');
-  if (parts.length !== 5 || `${parts[0]}:${parts[1]}` !== AES_PREFIX) throw new Error('Linux 子账户凭证格式无效');
+  if (parts.length !== 5 || `${parts[0]}:${parts[1]}` !== AES_PREFIX) throw new Error('Linux 账号凭证格式无效');
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(parts[2], 'base64'));
   decipher.setAAD(AES_AAD);
   decipher.setAuthTag(Buffer.from(parts[3], 'base64'));
@@ -85,7 +85,7 @@ function loadOrCreateLinuxKey(keyPath) {
     }
   }
   const key = Buffer.from(fs.readFileSync(keyPath, 'utf8').trim(), 'base64');
-  if (key.length !== 32) throw new Error('Linux 子账户加密密钥文件无效');
+  if (key.length !== 32) throw new Error('Linux 账号加密密钥文件无效');
   try { fs.chmodSync(keyPath, 0o600); } catch { /* Best effort on non-POSIX filesystems. */ }
   return key;
 }
@@ -127,7 +127,8 @@ export class AccountStore {
   read() {
     if (!fs.existsSync(this.filePath)) return { version: 1, activeAccountId: null, accounts: [] };
     const data = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
-    if (data.version !== 1 || !Array.isArray(data.accounts)) throw new Error('本地子账户库格式无效');
+    if (data.version !== 1 || !Array.isArray(data.accounts)) throw new Error('本地账号库格式无效');
+    for (const account of data.accounts) account.accountType ??= 'sub';
     return data;
   }
 
@@ -144,14 +145,16 @@ export class AccountStore {
     return data.accounts.map(({ credentials, ...account }) => ({ ...account, active: account.id === data.activeAccountId }));
   }
 
-  saveAccount({ id = '', name, authorization, cookie, instanceUuids }) {
+  saveAccount({ id = '', name, accountType = 'sub', authorization, cookie, appVersion = '', instanceUuids }) {
     const data = this.read();
     const now = this.clock().toISOString();
     const existing = id ? data.accounts.find((account) => account.id === id) : null;
-    if (id && !existing) throw Object.assign(new Error('要更新的子账户不存在'), { statusCode: 404 });
+    if (id && !existing) throw Object.assign(new Error('要更新的账号不存在'), { statusCode: 404 });
+    if (existing && existing.accountType !== accountType) throw Object.assign(new Error('更新登录不能更改账号类型，请新增账号'), { statusCode: 400 });
     const account = existing || { id: crypto.randomUUID(), createdAt: now };
     account.name = name;
-    account.credentials = this.protect(JSON.stringify({ authorization, cookie }));
+    account.accountType = accountType;
+    account.credentials = this.protect(JSON.stringify({ authorization, cookie, appVersion }));
     account.instanceUuids = [...new Set(instanceUuids)];
     account.updatedAt = now;
     if (!existing) data.accounts.push(account);
@@ -163,7 +166,7 @@ export class AccountStore {
   getAccount(id) {
     const data = this.read();
     const account = data.accounts.find((item) => item.id === id);
-    if (!account) throw Object.assign(new Error('子账户不存在'), { statusCode: 404 });
+    if (!account) throw Object.assign(new Error('账号不存在'), { statusCode: 404 });
     const credentials = JSON.parse(this.unprotect(account.credentials));
     return { ...account, ...credentials, active: account.id === data.activeAccountId };
   }
@@ -171,7 +174,7 @@ export class AccountStore {
   activate(id) {
     const data = this.read();
     const account = data.accounts.find((item) => item.id === id);
-    if (!account) throw Object.assign(new Error('子账户不存在'), { statusCode: 404 });
+    if (!account) throw Object.assign(new Error('账号不存在'), { statusCode: 404 });
     account.lastUsedAt = this.clock().toISOString();
     data.activeAccountId = id;
     this.write(data);
@@ -182,7 +185,7 @@ export class AccountStore {
     const data = this.read();
     const before = data.accounts.length;
     data.accounts = data.accounts.filter((account) => account.id !== id);
-    if (data.accounts.length === before) throw Object.assign(new Error('子账户不存在'), { statusCode: 404 });
+    if (data.accounts.length === before) throw Object.assign(new Error('账号不存在'), { statusCode: 404 });
     if (data.activeAccountId === id) data.activeAccountId = null;
     this.write(data);
   }
@@ -190,5 +193,17 @@ export class AccountStore {
   getActive() {
     const data = this.read();
     return data.activeAccountId ? this.getAccount(data.activeAccountId) : null;
+  }
+
+  notificationThrottle() {
+    const records = this.read().machineNotificationAttempts;
+    return Array.isArray(records) ? records : [];
+  }
+
+  saveNotificationThrottle(records) {
+    const data = this.read();
+    data.machineNotificationAttempts = records;
+    delete data.lastAvailabilityNotificationAttemptAt;
+    this.write(data);
   }
 }

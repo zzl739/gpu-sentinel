@@ -2,22 +2,33 @@ import crypto from 'node:crypto';
 
 const APPROVAL_TTL_MS = 10 * 60 * 1000;
 
+function notificationKey(target, providerType) {
+  const namespace = target.provider || providerType;
+  const machineId = String(target.machineId ?? '').trim();
+  return JSON.stringify(machineId ? [namespace, 'machine', machineId] : [namespace, 'target', target.id]);
+}
+
 export class Monitor {
-  constructor({ provider, notifier, publicBaseUrl, pollIntervalMs, clock = () => new Date() }) {
+  constructor({ provider, notifier, publicBaseUrl, pollIntervalMs, minNotificationIntervalMs = 300_000, notificationThrottle, clock = () => new Date() }) {
     this.provider = provider;
     this.notifier = notifier;
     this.publicBaseUrl = publicBaseUrl;
     this.pollIntervalMs = pollIntervalMs;
+    this.minNotificationIntervalMs = minNotificationIntervalMs;
+    this.notificationThrottle = notificationThrottle;
+    this.machineNotificationAttempts = new Map();
     this.clock = clock;
     this.providerType = provider.kind || 'unknown';
     this.accountSession = null;
     this.targets = [];
+    this.unmonitoredInstances = [];
     this.events = [];
     this.approvals = new Map();
     this.actionCooldowns = new Map();
     this.paused = false;
     this.lastCheckedAt = null;
     this.timer = null;
+    this.inFlight = null;
   }
 
   event(type, message, details = {}) {
@@ -42,8 +53,34 @@ export class Monitor {
 
   async check({ notify = true } = {}) {
     if (this.paused) return this.snapshot();
-    const previous = new Map(this.targets.map((target) => [target.id, target.available]));
-    this.targets = (await this.provider.listAvailability()).map((target) => {
+    if (this.inFlight?.provider === this.provider) {
+      this.inFlight.notify ||= notify;
+      return this.inFlight.promise;
+    }
+    const run = { provider: this.provider, notify };
+    run.promise = this.runCheck(run).finally(() => {
+      if (this.inFlight === run) this.inFlight = null;
+    });
+    this.inFlight = run;
+    return run.promise;
+  }
+
+  async runCheck(run) {
+    const { provider } = run;
+    let targets, unmonitoredInstances = [];
+    try {
+      if (provider.listDashboard) {
+        ({ targets, unmonitoredInstances } = await provider.listDashboard());
+      } else {
+        targets = await provider.listAvailability();
+      }
+    } catch (error) {
+      if (provider !== this.provider) return this.snapshot();
+      throw error;
+    }
+    if (provider !== this.provider || this.paused) return this.snapshot();
+    this.unmonitoredInstances = unmonitoredInstances;
+    this.targets = targets.map((target) => {
       const cooldownUntil = this.actionCooldowns.get(target.id) || 0;
       if (cooldownUntil > this.clock().getTime()) return { ...target, available: false, availabilityLabel: '开机中', checkedAt: this.clock().toISOString() };
       this.actionCooldowns.delete(target.id);
@@ -51,19 +88,35 @@ export class Monitor {
     });
     this.lastCheckedAt = this.clock().toISOString();
     this.event('check', `检测完成，发现 ${this.targets.filter((target) => target.available).length} 个可操作目标`);
-    for (const target of this.targets.filter((item) => item.available)) {
-      if (!previous.has(target.id) || previous.get(target.id) === false) {
-        const approval = this.createApproval(target);
-        if (notify) {
-          const url = `${this.publicBaseUrl}/approve/${approval.token}`;
-          const result = await this.notifier.sendAvailability(target, url);
-          const message = !result.attempted
-            ? `已生成 ${target.model} 确认请求（通知渠道未配置）`
-            : result.succeeded > 0
-              ? `已发送 ${target.model} 可用通知`
-              : `通知发送失败：${result.errors.join('；')}`;
-          this.event(result.attempted > 0 && result.succeeded === 0 ? 'error' : 'notification', message, { targetId: target.id });
-        }
+    const now = this.clock().getTime();
+    for (const [token, approval] of this.approvals) {
+      if (approval.status !== 'executing' && Date.parse(approval.expiresAt) <= now - APPROVAL_TTL_MS) this.approvals.delete(token);
+    }
+    const executing = new Set([...this.approvals.values()].filter((item) => item.status === 'executing').map((item) => item.targetId));
+    const items = this.targets.filter((item) => item.available && !executing.has(item.id)).map((target) => {
+      const approval = this.createApproval(target);
+      return { target, approvalUrl: `${this.publicBaseUrl.replace(/\/+$/, '')}/approve/${approval.token}` };
+    });
+    if (run.notify && items.length && Object.values(this.notifier.status()).some(Boolean)) {
+      const attempts = new Map(this.machineNotificationAttempts);
+      for (const entry of this.notificationThrottle?.read() ?? []) {
+        if (!Array.isArray(entry) || typeof entry[0] !== 'string' || !Number.isFinite(entry[1])) continue;
+        const [key, timestamp] = entry;
+        attempts.set(key, Math.max(attempts.get(key) ?? -Infinity, timestamp));
+      }
+      for (const [key, timestamp] of attempts) {
+        if (now - timestamp >= this.minNotificationIntervalMs) attempts.delete(key);
+      }
+      const due = items.filter(({ target }) => !attempts.has(notificationKey(target, this.providerType)));
+      if (due.length) {
+        // Reserve each host's window before sending, including failed attempts.
+        for (const { target } of due) attempts.set(notificationKey(target, this.providerType), now);
+        this.machineNotificationAttempts = attempts;
+        this.notificationThrottle?.write([...attempts]);
+        const result = await this.notifier.sendAvailabilities(due);
+        if (provider !== this.provider) return this.snapshot();
+        if (result.succeeded > 0) this.event('notification', `已发送可用通知（${due.length} 个实例）`);
+        else if (result.attempted > 0) this.event('error', `通知发送失败：${result.errors.join('；')}`);
       }
     }
     return this.snapshot();
@@ -84,22 +137,34 @@ export class Monitor {
       return approval;
     }
     if (decision !== 'approve') throw Object.assign(new Error('不支持的操作'), { statusCode: 400 });
-    const latest = (await this.provider.listAvailability()).find((target) => target.id === approval.targetId);
+    const provider = this.provider;
+    const latest = (await provider.listAvailability()).find((target) => target.id === approval.targetId);
+    if (provider !== this.provider || this.approvals.get(token) !== approval) throw Object.assign(new Error('监控账号已切换，确认链接已失效'), { statusCode: 409 });
+    if (approval.status !== 'pending') throw Object.assign(new Error('该确认请求已处理'), { statusCode: 409 });
+    if (Date.parse(approval.expiresAt) <= this.clock().getTime()) {
+      approval.status = 'expired';
+      throw Object.assign(new Error('确认链接已过期，请重新检测'), { statusCode: 410 });
+    }
     if (!latest?.available) throw Object.assign(new Error('GPU 已不可用，未执行开机'), { statusCode: 409 });
     if (Number(latest.price) !== Number(approval.target.price)) throw Object.assign(new Error('价格已变化，未执行开机，请重新确认'), { statusCode: 409 });
     approval.status = 'executing';
     try {
-      approval.result = await this.provider.startInstance(approval.targetId);
-      approval.status = 'approved';
-      approval.decidedAt = this.clock().toISOString();
-      this.actionCooldowns.set(approval.targetId, this.clock().getTime() + 2 * 60 * 1000);
-      this.event('started', `开机请求已提交：${approval.target.model}`, { targetId: approval.targetId });
-      await this.check({ notify: false });
-      return approval;
+      approval.result = await provider.startInstance(approval.targetId);
     } catch (error) {
       approval.status = 'pending';
       throw error;
     }
+    approval.status = 'approved';
+    approval.decidedAt = this.clock().toISOString();
+    if (provider === this.provider) {
+      this.actionCooldowns.set(approval.targetId, this.clock().getTime() + 2 * 60 * 1000);
+      this.event('started', `开机请求已提交：${approval.target.model}`, { targetId: approval.targetId });
+      try { await this.check({ notify: false }); }
+      catch (error) {
+        if (provider === this.provider) this.event('error', `开机请求已提交，刷新失败：${error.message}`);
+      }
+    }
+    return approval;
   }
 
   setPaused(paused) {
@@ -110,7 +175,7 @@ export class Monitor {
 
   async testNotification() {
     const result = await this.notifier.sendTest();
-    if (!result.attempted) throw Object.assign(new Error('尚未配置 Server酱或 Webhook'), { statusCode: 400 });
+    if (!result.attempted) throw Object.assign(new Error('尚未启用 Bark、Server酱或 Webhook 通知渠道'), { statusCode: 400 });
     if (!result.succeeded) throw Object.assign(new Error(result.errors.join('；') || '测试通知发送失败'), { statusCode: 502 });
     this.event('notification', `测试通知发送成功（${result.succeeded}/${result.attempted}）`);
     return result;
@@ -121,6 +186,7 @@ export class Monitor {
     this.providerType = provider.kind || 'unknown';
     this.accountSession = accountSession;
     this.targets = [];
+    this.unmonitoredInstances = [];
     this.approvals.clear();
     this.actionCooldowns.clear();
     this.lastCheckedAt = null;
@@ -129,13 +195,19 @@ export class Monitor {
   }
 
   snapshot() {
-    const approvals = [...this.approvals.values()].filter((item) => item.status === 'pending').sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    return { providerType: this.providerType, accountSession: this.accountSession || null, notificationChannels: this.notifier.status(), paused: this.paused, lastCheckedAt: this.lastCheckedAt, targets: this.targets, events: this.events, approvals };
+    const now = this.clock().toISOString();
+    const availableIds = new Set(this.targets.filter((target) => target.available).map((target) => target.id));
+    const approvals = [...this.approvals.values()].filter((item) => item.status === 'pending' && item.expiresAt > now && availableIds.has(item.targetId)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return { providerType: this.providerType, accountSession: this.accountSession || null, notificationChannels: this.notifier.status(), paused: this.paused, lastCheckedAt: this.lastCheckedAt, pollIntervalSeconds: this.pollIntervalMs / 1000, minNotificationIntervalSeconds: this.minNotificationIntervalMs / 1000, targets: this.targets, unmonitoredInstances: this.unmonitoredInstances, events: this.events, approvals };
   }
 
   start() {
-    this.check().catch((error) => this.event('error', `检测失败：${error.message}`));
-    this.timer = setInterval(() => this.check().catch((error) => this.event('error', `检测失败：${error.message}`)), this.pollIntervalMs);
+    const tick = () => {
+      if (this.inFlight?.provider === this.provider) return;
+      this.check().catch((error) => this.event('error', `检测失败：${error.message}`));
+    };
+    tick();
+    this.timer = setInterval(tick, this.pollIntervalMs);
     this.timer.unref?.();
   }
 

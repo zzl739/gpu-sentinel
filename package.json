@@ -1,16 +1,20 @@
 {
   "name": "gpu-sentinel",
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "license": "MIT",
+  "repository": "github:zzl739/gpu-sentinel",
   "private": true,
   "type": "module",
   "description": "GPU availability monitoring, notifications, and one-time mobile start approvals.",
   "scripts": {
+    "demo": "node src/server.js --demo",
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
     "test": "node --test",
+    "check:secrets": "node scripts/check-secrets.mjs",
     "check": "node --check src/server.js && node --check public/app.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=20.6.0"
   }
 }

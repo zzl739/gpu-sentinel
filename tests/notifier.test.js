@@ -22,5 +22,90 @@ test('ServerChan nonzero response is reported as a failed notification', async (
   const notifier = new Notifier({ serverChanSendKey: 'test-key', webhookUrl: '' }, async () => response({ payload: { code: 40001, message: 'invalid key' } }));
   const result = await notifier.sendTest();
   assert.equal(result.succeeded, 0);
-  assert.match(result.errors[0], /invalid key/);
+  assert.match(result.errors[0], /Server酱未确认/);
+  assert.doesNotMatch(result.errors[0], /invalid key/);
+});
+
+test('notification failures omit private URLs and reject redirects', async () => {
+  const notifier = new Notifier({ serverChanSendKey: 'fixture', webhookUrl: 'https://example.org/fixture' }, async (url, options) => {
+    assert.equal(options.redirect, 'error');
+    throw new Error(url);
+  });
+  const result = await notifier.sendTest();
+  assert.equal(result.errors.length, 2);
+  assert.doesNotMatch(result.errors.join(' '), /fixture/);
+});
+
+test('Bark-only selection sends a test without also using the saved ServerChan key', async () => {
+  const calls = [];
+  const notifier = new Notifier({
+    barkDeviceKey: 'fake-device-key',
+    serverChanSendKey: 'fake-serverchan-key',
+    notificationChannels: ['bark']
+  }, async (url, options) => {
+    calls.push({ url, options });
+    return response({ payload: { code: 200 } });
+  });
+  const result = await notifier.sendTest();
+  assert.deepEqual(notifier.status(), { bark: true, serverChan: false, webhook: false });
+  assert.deepEqual(result, { attempted: 1, succeeded: 1, errors: [] });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://api.day.app/push');
+  assert.equal(calls[0].options.redirect, 'error');
+  const { device_key, title, body, url } = JSON.parse(calls[0].options.body);
+  assert.equal(device_key, 'fake-device-key');
+  assert.equal(title, 'GPU 哨兵测试通知');
+  assert.match(body, /不会启动实例/);
+  assert.equal(url, undefined);
+});
+
+test('Bark click action carries the HTTPS approval URL, but not a loopback URL', async () => {
+  const sent = [];
+  const notifier = new Notifier({ barkDeviceKey: 'fake-device-key', barkBaseUrl: 'https://bark.example.test/gateway/' }, async (url, options) => {
+    assert.equal(url, 'https://bark.example.test/gateway/push');
+    sent.push(JSON.parse(options.body));
+    return response({ payload: { code: 200 } });
+  });
+  const target = { name: 'example', model: 'RTX 5090', region: 'test', price: 2.8 };
+  await notifier.sendAvailability(target, 'http://127.0.0.1:8787/approve/demo');
+  await notifier.sendAvailability(target, 'https://gpu.example.test/approve/demo');
+  assert.equal(sent[0].url, undefined);
+  assert.match(sent[0].body, /请在电脑上确认/);
+  assert.doesNotMatch(sent[0].body, /127\.0\.0\.1|approve\/demo/);
+  assert.equal(sent[1].url, 'https://gpu.example.test/approve/demo');
+});
+
+test('Bark rejects unsuccessful JSON responses without exposing the secret or response text', async () => {
+  const notifier = new Notifier({ barkDeviceKey: 'fake-private-device-key' }, async () => {
+    return response({ payload: { code: 400, message: 'fake-private-device-key' } });
+  });
+  const result = await notifier.sendTest();
+  assert.equal(result.succeeded, 0);
+  assert.match(result.errors[0], /Bark 未确认/);
+  assert.doesNotMatch(result.errors[0], /fake-private-device-key/);
+});
+
+test('Bark does not send credentials to an insecure configured endpoint', async () => {
+  let calls = 0;
+  const notifier = new Notifier({ barkDeviceKey: 'fake-device-key', barkBaseUrl: 'http://bark.example.test' }, async () => { calls += 1; });
+  const result = await notifier.sendTest();
+  assert.equal(calls, 0);
+  assert.equal(result.succeeded, 0);
+  assert.match(result.errors[0], /HTTPS/);
+});
+
+test('a multi-target Bark summary sends only one request and opens the dashboard', async () => {
+  const sent = [];
+  const notifier = new Notifier({ barkDeviceKey: 'fixture' }, async (_url, options) => {
+    sent.push(JSON.parse(options.body));
+    return response({ payload: { code: 200 } });
+  });
+  const items = ['one', 'two'].map((name) => ({
+    target: { id: name, name, model: 'GPU', price: 2.8 },
+    approvalUrl: `https://gpu.example.test/approve/${name}`
+  }));
+  assert.equal((await notifier.sendAvailabilities(items)).attempted, 1);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].body, /one.*\ntwo/);
+  assert.equal(sent[0].url, 'https://gpu.example.test/');
 });

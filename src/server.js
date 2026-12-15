@@ -3,19 +3,33 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadConfig } from './config.js';
-import { AutoDLStandardProvider, createProvider } from './providers.js';
+import { createProvider, createStandardProvider } from './providers.js';
 import { Notifier } from './notifier.js';
 import { Monitor } from './monitor.js';
 import { AccountStore } from './account-store.js';
 import { AdminAuth } from './admin-auth.js';
 
-const config = loadConfig();
-const monitor = new Monitor({ ...config, provider: createProvider(config), notifier: new Notifier(config) });
+// The demo must never restore a saved account or contact a configured provider.
+const demo = process.argv.includes('--demo');
+const demoPort = process.env.GPU_DEMO_PORT || '8788';
+const config = demo ? loadConfig({
+  GPU_PROVIDER: 'mock', HOST: '127.0.0.1', PORT: demoPort,
+  PUBLIC_BASE_URL: `http://127.0.0.1:${demoPort}`, LOCAL_ADMIN_BYPASS: 'true'
+}) : loadConfig();
 const publicDir = path.join(config.root, 'public');
-const accountStore = new AccountStore({
+const accountStore = demo ? null : new AccountStore({
   ...(config.accountStorePath ? { filePath: config.accountStorePath } : {}),
   ...(config.accountKeyPath ? { keyPath: config.accountKeyPath } : {}),
   vaultKey: config.accountVaultKey
+});
+const monitor = new Monitor({
+  ...config,
+  provider: createProvider(config),
+  notifier: new Notifier(config),
+  notificationThrottle: demo ? undefined : {
+    read: () => accountStore.notificationThrottle(),
+    write: (records) => accountStore.saveNotificationThrottle(records)
+  }
 });
 const adminAuth = new AdminAuth({
   password: config.adminPassword,
@@ -26,7 +40,12 @@ const pendingAutoDlSessions = new Map();
 const AUTODL_SESSION_TTL_MS = 10 * 60 * 1000;
 
 function send(res, status, body, type = 'application/json; charset=utf-8', extraHeaders = {}) {
-  res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...extraHeaders });
+  res.writeHead(status, {
+    'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
+    'content-security-policy': "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'",
+    ...extraHeaders
+  });
   res.end(type.startsWith('application/json') ? JSON.stringify(body) : body);
 }
 
@@ -36,7 +55,9 @@ async function readJson(req) {
     value += chunk;
     if (value.length > 32_768) throw Object.assign(new Error('请求过大'), { statusCode: 413 });
   }
-  return value ? JSON.parse(value) : {};
+  if (!value) return {};
+  try { return JSON.parse(value); }
+  catch { throw Object.assign(new Error('请求格式无效，请使用 JSON'), { statusCode: 400 }); }
 }
 
 function authorized(req) {
@@ -89,7 +110,7 @@ function adminCookie(token, maxAgeSeconds, secure) {
 function configurationAuthorized(req, res) {
   if (localAdminAuthorized(req)) return true;
   if (!requestIsHttps(req)) {
-    send(res, 426, { error: '线上子账户管理必须通过 HTTPS 访问' });
+    send(res, 426, { error: '线上账号管理必须通过 HTTPS 访问' });
     return false;
   }
   if (!adminSessionAuthorized(req) && (!config.appKey || !authorized(req))) {
@@ -99,30 +120,23 @@ function configurationAuthorized(req, res) {
   return true;
 }
 
-function createStandardProvider({ authorization, cookie, instanceUuids }) {
-  return new AutoDLStandardProvider({
-    authorization,
-    cookie,
-    baseUrl: config.autoDlStandardBaseUrl,
-    instanceListPath: config.autoDlStandardInstanceListPath,
-    machineListPath: config.autoDlStandardMachineListPath,
-    powerOnPath: config.autoDlStandardPowerOnPath,
-    referer: config.autoDlStandardReferer,
-    instanceUuids,
-    overrides: config.autoDlStandardOverrides
-  });
-}
-
 async function activateStoredAccount(account, { check = true } = {}) {
-  const provider = createStandardProvider(account);
+  const provider = createStandardProvider(config, account);
   monitor.setProvider(provider, {
     id: account.id,
     name: account.name,
-    type: 'AutoDL 子账号',
+    type: account.accountType === 'main' ? 'AutoDL 主账号' : 'AutoDL 子账号',
+    accountType: account.accountType,
     selectedCount: account.instanceUuids.length,
     boundAt: account.lastUsedAt || account.updatedAt
   });
-  return check ? monitor.check({ notify: false }) : monitor.snapshot();
+  if (check) {
+    try { return await monitor.check({ notify: false }); }
+    catch (error) {
+      if (monitor.provider === provider) monitor.event('error', `已切换账号，但首次检测失败：${error.message}`);
+    }
+  }
+  return monitor.snapshot();
 }
 
 const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png' };
@@ -130,9 +144,19 @@ const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=u
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    if (req.method === 'POST' || req.method === 'DELETE') {
+      const expectedOrigin = localConfigurationRequest(req) ? url.origin : new URL(config.publicBaseUrl).origin;
+      if ((req.headers.origin && req.headers.origin !== expectedOrigin) ||
+          ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])) {
+        return send(res, 403, { error: '请从监控台所在站点操作' });
+      }
+    }
+    if (demo && (url.pathname.startsWith('/api/autodl/') || url.pathname.startsWith('/api/notifications/'))) {
+      return send(res, 403, { error: '模拟模式不支持绑定账号或发送通知' });
+    }
     if (url.pathname === '/api/config/capabilities' && req.method === 'GET') {
       return send(res, 200, {
-        localAccountManagement: localConfigurationRequest(req),
+        localAccountManagement: !demo && localConfigurationRequest(req),
         localAdminBypass: config.localAdminBypass,
         remoteAccountManagement: adminAuth.configured,
         linuxAccountEncryption: process.platform !== 'win32'
@@ -163,36 +187,53 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/autodl/session/inspect' && req.method === 'POST') {
       if (!configurationAuthorized(req, res)) return;
       const body = await readJson(req);
+      const accountType = body.accountType ?? 'sub';
+      if (accountType !== 'main' && accountType !== 'sub') return send(res, 400, { error: '请选择主账号或子账号' });
+      const accountId = String(body.accountId || '');
+      const savedAccount = accountId ? accountStore.list().find((account) => account.id === accountId) : null;
+      if (accountId && !savedAccount) return send(res, 404, { error: '要更新的账号不存在' });
+      if (savedAccount && savedAccount.accountType !== accountType) return send(res, 400, { error: '更新登录不能更改账号类型，请新增账号' });
       const authorization = String(body.authorization || '').trim();
       const cookie = String(body.cookie || '').trim();
+      const appVersion = String(body.appVersion || '').trim();
       if (!authorization) return send(res, 400, { error: '请填写完整 Authorization' });
-      if (!cookie) return send(res, 400, { error: '请填写完整 Cookie 请求头' });
-      const provider = createStandardProvider({ authorization, cookie, instanceUuids: ['__session_inspection__'] });
+      if (accountType === 'sub' && !cookie) return send(res, 400, { error: '请填写完整 Cookie 请求头' });
+      if ([authorization, cookie, appVersion].some((value) => /[^\x20-\x7e]/.test(value))) {
+        return send(res, 400, { error: '标头值包含换行或不支持的字符，请只粘贴请求标头的值' });
+      }
+      const session = { accountType, authorization, cookie, appVersion };
+      const provider = createStandardProvider(config, { ...session, instanceUuids: ['__session_inspection__'] });
       const instances = await provider.listSelectableInstances();
       const token = crypto.randomBytes(24).toString('base64url');
+      for (const [expiredToken, pending] of pendingAutoDlSessions) {
+        if (pending.expiresAt <= Date.now()) pendingAutoDlSessions.delete(expiredToken);
+      }
       pendingAutoDlSessions.set(token, {
-        authorization,
-        cookie,
+        ...session,
+        accountId,
         instanceIds: new Set(instances.map((instance) => instance.id)),
         expiresAt: Date.now() + AUTODL_SESSION_TTL_MS
       });
-      return send(res, 200, { token, expiresInSeconds: AUTODL_SESSION_TTL_MS / 1000, instances });
+      return send(res, 200, { token, expiresInSeconds: AUTODL_SESSION_TTL_MS / 1000, instances, selectedInstanceUuids: savedAccount?.instanceUuids || [] });
     }
     if (url.pathname === '/api/autodl/session/select' && req.method === 'POST') {
       if (!configurationAuthorized(req, res)) return;
       const body = await readJson(req);
       const pending = pendingAutoDlSessions.get(String(body.token || ''));
       if (!pending || pending.expiresAt <= Date.now()) return send(res, 410, { error: '账号验证已过期，请重新绑定' });
+      if (body.accountId !== undefined && body.accountId !== pending.accountId) return send(res, 400, { error: '请重新验证要更新的账号' });
       const selected = Array.isArray(body.instanceUuids) ? [...new Set(body.instanceUuids.map(String))] : [];
       if (!selected.length) return send(res, 400, { error: '请至少选择一个实例' });
       if (selected.some((id) => !pending.instanceIds.has(id))) return send(res, 400, { error: '选择中包含当前账号以外的实例' });
       const name = String(body.name || '').trim();
-      if (!name) return send(res, 400, { error: '请填写子账户名称' });
+      if (!name) return send(res, 400, { error: '请填写账号名称' });
       const saved = accountStore.saveAccount({
-        id: String(body.accountId || ''),
+        id: pending.accountId,
         name,
+        accountType: pending.accountType,
         authorization: pending.authorization,
         cookie: pending.cookie,
+        appVersion: pending.appVersion,
         instanceUuids: selected
       });
       pendingAutoDlSessions.delete(String(body.token || ''));
@@ -246,18 +287,20 @@ const server = http.createServer(async (req, res) => {
     if (!filePath.startsWith(publicDir) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) return send(res, 404, 'Not found', 'text/plain; charset=utf-8');
     return send(res, 200, fs.readFileSync(filePath), mime[path.extname(filePath)] || 'application/octet-stream');
   } catch (error) {
-    console.error(error);
+    // Avoid logging request bodies, credential-bearing URLs or approval tokens.
+    if (!error.statusCode || error.statusCode >= 500) console.error('请求失败', error.statusCode || 500);
     return send(res, error.statusCode || 500, { error: error.message || '服务器错误' });
   }
 });
 
 server.listen(config.port, config.host, () => {
-  console.log(`GPU 哨兵运行于 ${config.publicBaseUrl}`);
+  if (demo) monitor.publicBaseUrl = `http://127.0.0.1:${server.address().port}`;
+  console.log(`GPU 哨兵运行于 ${monitor.publicBaseUrl}`);
   try {
-    const activeAccount = accountStore.getActive();
+    const activeAccount = accountStore?.getActive();
     if (activeAccount) activateStoredAccount(activeAccount, { check: false });
   } catch (error) {
-    monitor.event('error', `恢复本地子账户失败：${error.message}`);
+    monitor.event('error', `恢复本地账号失败：${error.message}`);
   }
   monitor.start();
 });

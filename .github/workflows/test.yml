@@ -1,0 +1,62 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, node: 22 }
+          - { os: windows-latest, node: 24 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - run: npm run check
+      - run: npm test
+      - if: runner.os == 'Windows'
+        name: Install shortcuts twice in an empty directory
+        shell: pwsh
+        run: |
+          $folder = New-Item -Type Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString()))
+          ./scripts/install-shortcuts.ps1 -Destination $folder.FullName
+          ./scripts/install-shortcuts.ps1 -Destination $folder.FullName
+          $links = @(Get-ChildItem -LiteralPath $folder.FullName -Filter '*.lnk')
+          if ($links.Count -ne 2) { throw 'Expected two shortcuts' }
+      - if: runner.os == 'Linux'
+        run: npm run check:secrets -- --history
+      - if: runner.os == 'Linux'
+        name: Smoke-test the Docker image without AutoDL credentials
+        run: |
+          docker build -t gpu-sentinel:test .
+          docker run -d --name sentinel-test --read-only --tmpfs /data:uid=1000,gid=1000,mode=0700 \
+            --env-file .env.server.example -e PUBLIC_BASE_URL=https://monitor.example.org \
+            -e ADMIN_PASSWORD="$(openssl rand -hex 24)" \
+            -e ADMIN_SESSION_SECRET="$(openssl rand -hex 32)" \
+            -e ACCOUNT_VAULT_KEY="$(openssl rand -hex 32)" gpu-sentinel:test
+          docker exec sentinel-test node -e "
+            const url = 'http://127.0.0.1:8787/api/health';
+            async function check() {
+              for (let n=0; n<20; n++) {
+                const data = await fetch(url).then(r=>r.json()).catch(()=>null);
+                if (data?.ok && data.provider === 'managed') return;
+                await new Promise(resolve=>setTimeout(resolve,500));
+              }
+              process.exit(1);
+            }
+            check();"

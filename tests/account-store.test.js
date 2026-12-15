@@ -44,6 +44,40 @@ test('account activation persists and deletion removes the selected account', ()
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
+test('notification throttle persists independently of account selection', () => {
+  const { directory, filePath, store } = fixture();
+  try {
+    const profile = store.saveAccount({ name: 'fixture', authorization: 'fake', cookie: '', instanceUuids: ['one'] });
+    assert.deepEqual(store.notificationThrottle(), []);
+    const records = [['machine-a', 0], ['machine-b', 10_000]];
+    store.saveNotificationThrottle(records);
+    const reopened = new AccountStore({ filePath, protect: store.protect, unprotect: store.unprotect });
+    assert.deepEqual(reopened.notificationThrottle(), records);
+    assert.equal(reopened.getActive().id, profile.id);
+    reopened.remove(profile.id);
+    assert.deepEqual(reopened.notificationThrottle(), records);
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('main account survives restarts without changing legacy sub-account records', () => {
+  const { directory, filePath, store } = fixture();
+  try {
+    const sub = store.saveAccount({ name: 'legacy', authorization: 'sub-auth', cookie: 'sub-cookie', instanceUuids: ['sub-1'] });
+    const legacy = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    delete legacy.accounts[0].accountType;
+    fs.writeFileSync(filePath, JSON.stringify(legacy));
+    assert.equal(store.getActive().accountType, 'sub');
+    const main = store.saveAccount({ accountType: 'main', name: 'personal', authorization: 'main-auth', cookie: '', appVersion: 'v-test', instanceUuids: ['main-1'] });
+    const restarted = new AccountStore({ filePath, protect: store.protect, unprotect: store.unprotect });
+    assert.deepEqual(restarted.list().map(({ accountType, active }) => [accountType, active]), [['sub', false], ['main', true]]);
+    assert.equal(restarted.getActive().appVersion, 'v-test');
+    assert.equal(restarted.list()[1].appVersion, undefined);
+    assert.equal(restarted.list()[1].authorization, undefined);
+    assert.equal(restarted.activate(sub.id).cookie, 'sub-cookie');
+    assert.throws(() => restarted.saveAccount({ id: main.id, name: 'wrong', authorization: 'sub-auth', cookie: 'sub-cookie', instanceUuids: ['sub-1'] }), /不能更改账号类型/);
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
 test('Linux account store creates a persistent AES key and restores multiple accounts', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-sentinel-linux-store-'));
   const filePath = path.join(directory, 'accounts.json');

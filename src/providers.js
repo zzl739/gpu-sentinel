@@ -13,6 +13,8 @@ export class MockProvider {
     if (!target) throw new Error('目标不存在');
     if (!target.available) throw new Error('GPU 已不可用，请重新检测');
     target.available = false;
+    target.instanceStatus = 'running';
+    target.availabilityLabel = '运行中';
     return { instanceId: `demo-${targetId}-${Date.now()}`, status: 'starting' };
   }
 }
@@ -20,7 +22,7 @@ export class MockProvider {
 export class ManagedProvider {
   constructor() { this.kind = 'managed'; }
   async listAvailability() { return []; }
-  async startInstance() { throw new Error('尚未绑定可用的 AutoDL 子账户'); }
+  async startInstance() { throw new Error('尚未绑定可用的 AutoDL 账号'); }
 }
 
 export class HttpProvider {
@@ -60,6 +62,11 @@ const AUTODL_GPU_NAMES = {
   '5090-p': 'RTX 5090 32GB',
   '4090D': 'RTX 4090D'
 };
+
+// Only these fields are needed to display an instance outside the monitoring allowlist.
+function displayInstance({ id, name, provider, model, region, price, instanceStatus, gpuAmount }) {
+  return { id, name, provider, model, region, price, instanceStatus, gpuAmount };
+}
 
 export class AutoDLProProvider {
   constructor({ token, baseUrl = 'https://api.autodl.com', instanceUuids = [], overrides = {}, startCommand = '', fetchImpl = fetch }) {
@@ -122,10 +129,18 @@ export class AutoDLProProvider {
     };
   }
 
+  async listDashboard() {
+    const targets = [], unmonitoredInstances = [];
+    for (const instance of await this.listInstances()) {
+      const target = this.mapInstance(instance);
+      if (!this.instanceUuids.size || this.instanceUuids.has(instance.uuid)) targets.push(target);
+      else unmonitoredInstances.push(displayInstance(target));
+    }
+    return { targets, unmonitoredInstances };
+  }
+
   async listAvailability() {
-    return (await this.listInstances())
-      .filter((instance) => this.instanceUuids.size === 0 || this.instanceUuids.has(instance.uuid))
-      .map((instance) => this.mapInstance(instance));
+    return (await this.listDashboard()).targets;
   }
 
   async startInstance(targetId) {
@@ -147,17 +162,27 @@ function firstValue(object, keys, fallback = undefined) {
   return fallback;
 }
 
+const standardRoutes = {
+  main: ['/api/v1/instance', '/api/v1/user/machine/list', '/api/v1/instance/power_on'],
+  sub: ['/api/v1/sub_user/instance', '/api/v1/sub_user/user/machine/list', '/api/v1/sub_user/instance/power_on']
+};
+
 export class AutoDLStandardProvider {
-  constructor({ authorization, cookie = '', baseUrl = 'https://www.autodl.com', instanceListPath = '/api/v1/sub_user/instance', machineListPath = '/api/v1/sub_user/user/machine/list', powerOnPath = '/api/v1/sub_user/instance/power_on', referer = 'https://www.autodl.com/console/instance/list', instanceUuids = [], overrides = {}, fetchImpl = fetch }) {
+  constructor({ accountType = 'sub', authorization, cookie = '', appVersion = '', baseUrl = 'https://www.autodl.com', instanceListPath, machineListPath, powerOnPath, referer = 'https://www.autodl.com/console/instance/list', instanceUuids = [], overrides = {}, fetchImpl = fetch }) {
     if (!authorization) throw new Error('AutoDL standard provider requires AUTODL_WEB_AUTHORIZATION');
     if (!instanceUuids.length) throw new Error('AutoDL standard provider requires AUTODL_STANDARD_INSTANCE_UUIDS allowlist');
+    if (accountType !== 'main' && accountType !== 'sub') throw new Error('无效的 AutoDL 账号类型');
+    const [defaultList, defaultInventory, defaultPowerOn] = standardRoutes[accountType];
+    const normalize = (value) => value.startsWith('/') ? value : `/${value}`;
     this.kind = 'autodl-standard';
+    this.accountType = accountType;
     this.authorization = authorization;
     this.cookie = cookie;
+    this.appVersion = appVersion;
     this.baseUrl = baseUrl.replace(/\/$/, '');
-    this.instanceListPath = instanceListPath.startsWith('/') ? instanceListPath : `/${instanceListPath}`;
-    this.machineListPath = machineListPath.startsWith('/') ? machineListPath : `/${machineListPath}`;
-    this.powerOnPath = powerOnPath.startsWith('/') ? powerOnPath : `/${powerOnPath}`;
+    this.instanceListPath = normalize(instanceListPath ?? defaultList);
+    this.machineListPath = normalize(machineListPath ?? defaultInventory);
+    this.powerOnPath = normalize(powerOnPath ?? defaultPowerOn);
     this.referer = referer;
     this.instanceUuids = new Set(instanceUuids);
     this.overrides = overrides;
@@ -170,12 +195,14 @@ export class AutoDLStandardProvider {
       headers: {
         authorization: this.authorization,
         ...(this.cookie ? { cookie: this.cookie } : {}),
+        ...(this.appVersion ? { appversion: this.appVersion } : {}),
         'content-type': 'application/json;charset=UTF-8',
-        'user-agent': 'Mozilla/5.0 GPU-Sentinel/0.1',
+        'user-agent': 'Mozilla/5.0 GPU-Sentinel/0.2.0',
         origin: new URL(this.baseUrl).origin,
         referer: this.referer
       },
       body: JSON.stringify(body),
+      redirect: 'error',
       signal: AbortSignal.timeout(12_000)
     });
     let data;
@@ -188,10 +215,24 @@ export class AutoDLStandardProvider {
   }
 
   async listAccountInstances() {
-    const response = await this.request(this.instanceListPath, {
-      date_from: '', date_to: '', page_index: 1, page_size: 100, status: [], charge_type: []
-    });
-    return Array.isArray(response.data?.list) ? response.data.list : [];
+    const instances = new Map();
+    const pageSize = 100;
+    for (let page = 1; page <= 100; page++) {
+      const { data } = await this.request(this.instanceListPath, {
+        date_from: '', date_to: '', page_index: page, page_size: pageSize, status: [], charge_type: [],
+        ...(this.accountType === 'main' ? { sub_name: '', unbind_sub_user: false } : {})
+      });
+      const rows = Array.isArray(data?.list) ? data.list : [];
+      const previousSize = instances.size;
+      for (const instance of rows) {
+        if (instance.uuid) instances.set(instance.uuid, instance);
+      }
+      if (instances.size === previousSize) break;
+      const pages = Number(data.max_page);
+      const total = Number(data.total_count ?? data.total);
+      if (pages > 0 ? page >= pages : total > 0 ? instances.size >= total : rows.length < pageSize) break;
+    }
+    return [...instances.values()];
   }
 
   async listSelectableInstances() {
@@ -201,7 +242,7 @@ export class AutoDLStandardProvider {
         id: instance.uuid,
         name: instance.machine_alias || instance.name || instance.uuid,
         status: String(instance.status || 'unknown').toLowerCase(),
-        model: details.gpuType || 'GPU',
+        model: details.model,
         region: instance.region_name || instance.region_sign || details.regionSigns.join(',') || '未知地区'
       };
     });
@@ -210,11 +251,15 @@ export class AutoDLStandardProvider {
   details(instance) {
     const override = this.overrides[instance.uuid] || {};
     const gpuInfo = instance.gpu_info || instance.gpu || {};
+    const gpuType = override.gpuType || firstValue(instance, ['gpu_type_name', 'gpu_name', 'gpu_alias_name'], firstValue(gpuInfo, ['gpu_type_name', 'gpu_name', 'alias_name']));
+    // Snapshot aliases are display names, not necessarily valid market filters.
+    const snapshotModel = typeof instance.snapshot_gpu_alias_name === 'string' ? instance.snapshot_gpu_alias_name.trim() : '';
     const regionValue = override.regionSigns || firstValue(instance, ['region_sign_list', 'region_signs', 'region_sign'], []);
     const regionSigns = Array.isArray(regionValue) ? regionValue : (regionValue ? [regionValue] : []);
     return {
       machineId: override.machineId || firstValue(instance, ['machine_id', 'machine_uuid']),
-      gpuType: override.gpuType || firstValue(instance, ['gpu_type_name', 'gpu_name', 'gpu_alias_name'], firstValue(gpuInfo, ['gpu_type_name', 'gpu_name', 'alias_name'])),
+      gpuType,
+      model: gpuType || snapshotModel || 'GPU',
       gpuAmount: Number(override.gpuAmount || firstValue(instance, ['req_gpu_amount', 'gpu_num', 'gpu_amount'], 1)),
       regionSigns,
       price: Number(override.price || firstValue(instance, ['payg_price', 'price'], 0))
@@ -251,32 +296,41 @@ export class AutoDLStandardProvider {
     return { available: idle >= details.gpuAmount, idle, found: Boolean(ownMachine) };
   }
 
-  async listAvailability() {
-    const instances = (await this.listAccountInstances()).filter((instance) => this.instanceUuids.has(instance.uuid));
-    const targets = [];
-    for (const instance of instances) {
+  async listDashboard() {
+    const targets = [], unmonitoredInstances = [];
+    for (const instance of await this.listAccountInstances()) {
       const status = String(instance.status || 'unknown').toLowerCase();
-      const isStopped = status === 'stopped' || status === 'shutdown';
       const details = this.details(instance);
-      let availability = { available: false };
-      if (isStopped) availability = await this.machineHasCapacity(details);
       const price = details.price >= 100 ? details.price / 1000 : details.price;
-      targets.push({
+      const info = {
         id: instance.uuid,
         name: this.overrides[instance.uuid]?.name || instance.machine_alias || instance.name || instance.uuid,
         provider: 'AutoDL 普通实例',
-        model: details.gpuType || 'GPU',
+        model: details.model,
         region: instance.region_name || instance.region_sign || details.regionSigns.join(',') || '未知地区',
         price,
-        available: isStopped && availability.available,
-        availabilityLabel: status === 'running' ? '运行中' : !isStopped ? status : (availability.available ? `原机器空闲 ${availability.idle} 卡` : '原机器暂无空闲卡'),
         instanceStatus: status,
+        gpuAmount: details.gpuAmount
+      };
+      if (!this.instanceUuids.has(instance.uuid)) {
+        unmonitoredInstances.push(displayInstance(info));
+        continue;
+      }
+      const isStopped = status === 'stopped' || status === 'shutdown';
+      const availability = isStopped ? await this.machineHasCapacity(details) : { available: false };
+      targets.push({
+        ...info,
+        available: isStopped && availability.available,
+        availabilityLabel: status === 'running' ? '运行中' : !isStopped ? status : (availability.reason || (availability.available ? `原机器空闲 ${availability.idle} 卡` : '原机器暂无空闲卡')),
         machineId: details.machineId,
-        gpuAmount: details.gpuAmount,
         regionSigns: details.regionSigns
       });
     }
-    return targets;
+    return { targets, unmonitoredInstances };
+  }
+
+  async listAvailability() {
+    return (await this.listDashboard()).targets;
   }
 
   async startInstance(targetId) {
@@ -285,23 +339,38 @@ export class AutoDLStandardProvider {
     if (!latest) throw new Error('AutoDL 实例不存在或网页授权已失效');
     if (latest.instanceStatus !== 'stopped' && latest.instanceStatus !== 'shutdown') throw new Error(`实例当前状态为 ${latest.availabilityLabel}，未执行开机`);
     if (!latest.available) throw new Error('原机器当前没有足够空闲 GPU，未执行开机');
-    const response = await this.request(this.powerOnPath, { instance_uuid: targetId, payload: 'gpu' });
+    // The main account defaults to GPU mode when payload is omitted.
+    const response = await this.request(this.powerOnPath, { instance_uuid: targetId, ...(this.accountType === 'sub' ? { payload: 'gpu' } : {}) });
     return { instanceId: targetId, status: 'starting', requestId: response.request_id || '' };
   }
 }
 
+export function createStandardProvider(config, { accountType = 'sub', authorization, cookie, appVersion, instanceUuids }) {
+  return new AutoDLStandardProvider({
+    accountType,
+    authorization,
+    cookie,
+    appVersion,
+    baseUrl: config.autoDlStandardBaseUrl,
+    ...(accountType === 'sub' ? {
+      instanceListPath: config.autoDlStandardInstanceListPath,
+      machineListPath: config.autoDlStandardMachineListPath,
+      powerOnPath: config.autoDlStandardPowerOnPath
+    } : {}),
+    referer: config.autoDlStandardReferer,
+    instanceUuids,
+    overrides: config.autoDlStandardOverrides
+  });
+}
+
 export function createProvider(config) {
   if (config.provider === 'managed') return new ManagedProvider();
-  if (config.provider === 'autodl-standard') return new AutoDLStandardProvider({
+  if (config.provider === 'autodl-standard') return createStandardProvider(config, {
+    accountType: config.autoDlStandardAccountType,
     authorization: config.autoDlWebAuthorization,
     cookie: config.autoDlWebCookie,
-    baseUrl: config.autoDlStandardBaseUrl,
-    instanceListPath: config.autoDlStandardInstanceListPath,
-    machineListPath: config.autoDlStandardMachineListPath,
-    powerOnPath: config.autoDlStandardPowerOnPath,
-    referer: config.autoDlStandardReferer,
-    instanceUuids: config.autoDlStandardInstanceUuids,
-    overrides: config.autoDlStandardOverrides
+    appVersion: config.autoDlWebAppVersion,
+    instanceUuids: config.autoDlStandardInstanceUuids
   });
   if (config.provider === 'autodl-pro') return new AutoDLProProvider({
     token: config.autoDlToken,
