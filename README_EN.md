@@ -6,9 +6,15 @@ GPU Sentinel watches **existing AutoDL instances** on the original host. When a 
 
 **Optional market alerts:** Open 算力市场, choose a region or all public regions, check GPU models or 全部型号 (all GPUs), then click 开启监控. A personal or sub-account can be bound without an instance. Market alerts cover pay-as-you-go listings and link to the marketplace, never to a power-on action. Preferences are off by default and saved per account. The main pause button pauses both monitors.
 
-![Dashboard with simulated availability and a manual start decision](docs/implementation-desktop.png)
+**Dashboard** · Check the original host and review a start request for an existing instance.
 
-[Mobile dashboard and start confirmation](docs/implementation-mobile.png) · [Mobile notification settings](docs/notifications-mobile.png)
+![Demo dashboard with one instance ready for review and three separate market listings](docs/implementation-desktop.png)
+
+**Marketplace** · Four GPU models are selected in this demo. Three hosts have idle GPUs. Each listing shows the region, available GPU count and price per GPU-hour.
+
+![Simulated availability for RTX 5090, RTX 4090D and H800, with no idle RTX 4090 cards](docs/market-desktop.png)
+
+Mobile previews: [Dashboard and start confirmation](docs/implementation-mobile.png) · [Marketplace](docs/market-mobile.png) · [Notifications and safety](docs/notifications-mobile.png)
 
 ## Try it without credentials
 
@@ -18,7 +24,12 @@ Use Node.js 22 or 24. From the extracted repository, run:
 npm run demo
 ```
 
-Visit <http://127.0.0.1:8788>. Click **查看确认** (review) and then **确认开机** (start) or **暂不开机** (decline). The UI is in Chinese. The demo uses in-memory targets, never loads saved accounts, and disables account binding and delivery. Stop with Ctrl+C. No npm install required.
+Visit <http://127.0.0.1:8788>. The UI is in Chinese. Try either workflow:
+
+- **Market alerts:** Open 算力市场, keep 全部地区 (all regions), select RTX 5090, RTX 4090, RTX 4090D and H800, then click 开启监控 to reproduce the simulated listings above.
+- **Existing instances:** On 监控台, click 查看确认 (review) next to 训练机 A, then choose 确认开机 (start) or 暂不开机 (decline).
+
+The demo uses in-memory data, never loads saved accounts, and disables account binding and notification delivery. Stop with Ctrl+C to discard demo settings. No npm install required.
 
 ## Monitor real instances
 

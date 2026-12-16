@@ -6,9 +6,15 @@
 
 也可以单独订阅 AutoDL **算力市场**的空卡提醒。市场只读，不会自动租用；开机确认只适用于自己已勾选的实例。**收到提醒不代表已预留 GPU。确认开机后可能开始计费。**
 
-![模拟监控台：查看实例型号、卡数、运行状态和开机确认](docs/implementation-desktop.png)
+**监控台** · 查看已有实例的运行状态，确认原机器是否有空卡。
 
-[手机监控台与开机确认](docs/implementation-mobile.png) · [手机通知与安全页](docs/notifications-mobile.png)
+![模拟监控台：1 个实例可确认开机，另有 3 台市场机器可租](docs/implementation-desktop.png)
+
+**算力市场** · 演示中勾选了 4 个型号，3 台机器有空卡。列表按机器显示地区、可租卡数和每卡时单价。
+
+![算力市场模拟数据：RTX 5090、RTX 4090D 和 H800 有空卡，RTX 4090 暂无空卡](docs/market-desktop.png)
+
+手机预览：[监控台与开机确认](docs/implementation-mobile.png) · [算力市场](docs/market-mobile.png) · [通知与安全](docs/notifications-mobile.png)
 
 ## 先试用，不用填密钥
 
@@ -18,7 +24,12 @@
 npm run demo
 ```
 
-打开 <http://127.0.0.1:8788>，在「训练机 A」旁点「查看确认」，再试「确认开机」或「暂不开机」。演示只操作内存中的模拟数据，不读取已保存账号、不绑定真实账号，也不发通知。按 Ctrl+C 退出。若 PowerShell 不允许执行 npm 脚本，可直接运行 `node src/server.js --demo`。
+打开 <http://127.0.0.1:8788>，可以试两种操作：
+
+- **市场空卡提醒**：进入「算力市场」，保留「全部地区」，勾选 RTX 5090、RTX 4090、RTX 4090D 和 H800，点「开启监控」即可看到上图中的模拟结果。
+- **已有实例开机**：在「监控台」找到「训练机 A」，点「查看确认」，再试「确认开机」或「暂不开机」。
+
+演示只操作内存中的模拟数据，不读取已保存账号、不绑定真实账号，也不发通知。按 Ctrl+C 退出，演示设置随之清除。若 PowerShell 不允许执行 npm 脚本，可直接运行 `node src/server.js --demo`。
 
 ## 监控自己的实例
 
