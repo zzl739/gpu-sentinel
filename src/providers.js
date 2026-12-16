@@ -1,3 +1,5 @@
+import { AutoDLMarket, machineQuery } from './market.js';
+
 export class MockProvider {
   constructor(targets) {
     this.kind = 'mock';
@@ -168,9 +170,9 @@ const standardRoutes = {
 };
 
 export class AutoDLStandardProvider {
-  constructor({ accountType = 'sub', authorization, cookie = '', appVersion = '', baseUrl = 'https://www.autodl.com', instanceListPath, machineListPath, powerOnPath, referer = 'https://www.autodl.com/console/instance/list', instanceUuids = [], overrides = {}, fetchImpl = fetch }) {
+  constructor({ accountType = 'sub', authorization, cookie = '', appVersion = '', baseUrl = 'https://www.autodl.com', instanceListPath, machineListPath, powerOnPath, referer = 'https://www.autodl.com/console/instance/list', instanceUuids = [], marketOnly = false, overrides = {}, fetchImpl = fetch }) {
     if (!authorization) throw new Error('AutoDL standard provider requires AUTODL_WEB_AUTHORIZATION');
-    if (!instanceUuids.length) throw new Error('AutoDL standard provider requires AUTODL_STANDARD_INSTANCE_UUIDS allowlist');
+    if (!instanceUuids.length && !marketOnly) throw new Error('AutoDL standard provider requires AUTODL_STANDARD_INSTANCE_UUIDS allowlist');
     if (accountType !== 'main' && accountType !== 'sub') throw new Error('无效的 AutoDL 账号类型');
     const [defaultList, defaultInventory, defaultPowerOn] = standardRoutes[accountType];
     const normalize = (value) => value.startsWith('/') ? value : `/${value}`;
@@ -187,12 +189,14 @@ export class AutoDLStandardProvider {
     this.instanceUuids = new Set(instanceUuids);
     this.overrides = overrides;
     this.fetch = fetchImpl;
+    this.market = new AutoDLMarket(this);
   }
 
-  async request(path, body) {
+  async request(path, body, signal) {
+    const catalog = body === undefined;
     const response = await this.fetch(`${this.baseUrl}${path}`, {
-      method: 'POST',
-      headers: {
+      method: catalog ? 'GET' : 'POST',
+      headers: catalog ? {} : {
         authorization: this.authorization,
         ...(this.cookie ? { cookie: this.cookie } : {}),
         ...(this.appVersion ? { appversion: this.appVersion } : {}),
@@ -203,7 +207,7 @@ export class AutoDLStandardProvider {
       },
       body: JSON.stringify(body),
       redirect: 'error',
-      signal: AbortSignal.timeout(12_000)
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(12_000)]) : AbortSignal.timeout(12_000)
     });
     let data;
     try { data = await response.json(); } catch { throw new Error(`AutoDL 网页接口返回了非 JSON 响应（HTTP ${response.status}）`); }
@@ -270,26 +274,9 @@ export class AutoDLStandardProvider {
     if (!details.machineId || !details.regionSigns.length) {
       return { available: false, reason: '缺少机器或地区信息，请配置覆盖项' };
     }
-    const response = await this.request(this.machineListPath, {
-      charge_type: 'payg',
-      chip_corp: [],
-      cpu_arch: [],
-      date_from: '',
-      date_range: '',
-      date_to: '',
-      default_order: true,
-      gpu_idle_num: details.gpuAmount,
-      gpu_idle_type: '',
-      gpu_type_name: details.gpuType ? [details.gpuType] : [],
-      instance_disk_size_order: '',
-      machine_tag_name: [],
-      mount_net_disk: false,
-      page_index: 1,
-      page_size: 100,
-      pay_price_order: '',
-      region_sign: '',
-      region_sign_list: details.regionSigns
-    });
+    const response = await this.request(this.machineListPath, machineQuery(
+      details.regionSigns, details.gpuType ? [details.gpuType] : [], details.gpuAmount
+    ));
     const machines = Array.isArray(response.data?.list) ? response.data.list : [];
     const ownMachine = machines.find((machine) => machine.machine_id === details.machineId);
     const idle = Number(ownMachine?.gpu_idle_num || 0);
@@ -345,7 +332,7 @@ export class AutoDLStandardProvider {
   }
 }
 
-export function createStandardProvider(config, { accountType = 'sub', authorization, cookie, appVersion, instanceUuids }) {
+export function createStandardProvider(config, { accountType = 'sub', authorization, cookie, appVersion, instanceUuids, id }) {
   return new AutoDLStandardProvider({
     accountType,
     authorization,
@@ -359,6 +346,7 @@ export function createStandardProvider(config, { accountType = 'sub', authorizat
     } : {}),
     referer: config.autoDlStandardReferer,
     instanceUuids,
+    marketOnly: Boolean(id) && instanceUuids.length === 0,
     overrides: config.autoDlStandardOverrides
   });
 }

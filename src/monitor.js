@@ -29,6 +29,7 @@ export class Monitor {
     this.lastCheckedAt = null;
     this.timer = null;
     this.inFlight = null;
+    this.resetMarket();
   }
 
   event(type, message, details = {}) {
@@ -97,22 +98,9 @@ export class Monitor {
       const approval = this.createApproval(target);
       return { target, approvalUrl: `${this.publicBaseUrl.replace(/\/+$/, '')}/approve/${approval.token}` };
     });
-    if (run.notify && items.length && Object.values(this.notifier.status()).some(Boolean)) {
-      const attempts = new Map(this.machineNotificationAttempts);
-      for (const entry of this.notificationThrottle?.read() ?? []) {
-        if (!Array.isArray(entry) || typeof entry[0] !== 'string' || !Number.isFinite(entry[1])) continue;
-        const [key, timestamp] = entry;
-        attempts.set(key, Math.max(attempts.get(key) ?? -Infinity, timestamp));
-      }
-      for (const [key, timestamp] of attempts) {
-        if (now - timestamp >= this.minNotificationIntervalMs) attempts.delete(key);
-      }
-      const due = items.filter(({ target }) => !attempts.has(notificationKey(target, this.providerType)));
+    if (run.notify && items.length) {
+      const due = this.reserveNotifications(items, ({ target }) => notificationKey(target, this.providerType));
       if (due.length) {
-        // Reserve each host's window before sending, including failed attempts.
-        for (const { target } of due) attempts.set(notificationKey(target, this.providerType), now);
-        this.machineNotificationAttempts = attempts;
-        this.notificationThrottle?.write([...attempts]);
         const result = await this.notifier.sendAvailabilities(due);
         if (provider !== this.provider) return this.snapshot();
         if (result.succeeded > 0) this.event('notification', `已发送可用通知（${due.length} 个实例）`);
@@ -120,6 +108,75 @@ export class Monitor {
       }
     }
     return this.snapshot();
+  }
+
+  reserveNotifications(items, keyOf) {
+    if (!items.length || !Object.values(this.notifier.status()).some(Boolean)) return [];
+    const now = this.clock().getTime();
+    const attempts = new Map(this.machineNotificationAttempts);
+    for (const entry of this.notificationThrottle?.read() ?? []) {
+      if (!Array.isArray(entry) || typeof entry[0] !== 'string' || !Number.isFinite(entry[1])) continue;
+      const [key, timestamp] = entry;
+      attempts.set(key, Math.max(attempts.get(key) ?? -Infinity, timestamp));
+    }
+    for (const [key, timestamp] of attempts) {
+      if (now - timestamp >= this.minNotificationIntervalMs) attempts.delete(key);
+    }
+    const due = items.filter(item => !attempts.has(keyOf(item)));
+    if (due.length) {
+      // Reserve each host's window before sending, including failed attempts.
+      for (const item of due) attempts.set(keyOf(item), now);
+      this.machineNotificationAttempts = attempts;
+      this.notificationThrottle?.write([...attempts]);
+    }
+    return due;
+  }
+
+  resetMarket(settings = {}) {
+    this.cancelMarket();
+    this.market = {
+      supported: Boolean(this.provider.market),
+      settings: { enabled: false, all: false, models: [], region: '', ...settings },
+      checkedAt: null, error: '', counts: [], machines: []
+    };
+  }
+
+  cancelMarket() {
+    this.marketRun?.controller.abort();
+    this.marketRun = null;
+  }
+
+  // Independent from instance checks: slow market pages never delay an approval.
+  checkMarket() {
+    if (this.paused || !this.market.supported || !this.market.settings.enabled) return;
+    if (this.marketRun) return this.marketRun.promise;
+    const run = { controller: new AbortController() };
+    this.marketRun = run;
+    run.promise = this.runMarketCheck(run.controller.signal).finally(() => {
+      if (this.marketRun === run) this.marketRun = null;
+    });
+    return run.promise;
+  }
+
+  async runMarketCheck(signal) {
+    const market = this.market;
+    try {
+      const { counts, machines } = await this.provider.market.scan(market.settings, signal);
+      if (signal.aborted) return;
+      Object.assign(market, { counts, machines, checkedAt: this.clock().toISOString(), error: '' });
+      // A rental alert must never suppress an existing instance's power-on link.
+      const due = this.reserveNotifications(machines, row => JSON.stringify(['market', row.machineId]));
+      if (!due.length) return;
+      const result = await this.notifier.sendMarketAvailability(due);
+      if (signal.aborted) return;
+      if (result.succeeded > 0) this.event('notification', `已发送市场空卡通知（${due.length} 台机器）`);
+      else if (result.attempted > 0) this.event('error', `市场通知失败：${result.errors.join('；')}`);
+    } catch (error) {
+      if (signal.aborted) return;
+      const message = /登录|权限|授权/.test(error.message) ? '请更新当前账号的登录信息或检查市场权限' : '请检查网络、地区或市场接口';
+      if (market.error !== message) this.event('error', '市场检测失败：' + message);
+      Object.assign(market, { error: message, counts: [], machines: [] });
+    }
   }
 
   async decide(token, decision) {
@@ -169,6 +226,8 @@ export class Monitor {
 
   setPaused(paused) {
     this.paused = Boolean(paused);
+    if (this.paused) this.cancelMarket();
+    else this.checkMarket();
     this.event('system', this.paused ? '监控已暂停' : '监控已继续');
     return this.snapshot();
   }
@@ -181,10 +240,11 @@ export class Monitor {
     return result;
   }
 
-  setProvider(provider, accountSession = null) {
+  setProvider(provider, accountSession = null, marketSettings) {
     this.provider = provider;
     this.providerType = provider.kind || 'unknown';
     this.accountSession = accountSession;
+    this.resetMarket(marketSettings);
     this.targets = [];
     this.unmonitoredInstances = [];
     this.approvals.clear();
@@ -198,11 +258,13 @@ export class Monitor {
     const now = this.clock().toISOString();
     const availableIds = new Set(this.targets.filter((target) => target.available).map((target) => target.id));
     const approvals = [...this.approvals.values()].filter((item) => item.status === 'pending' && item.expiresAt > now && availableIds.has(item.targetId)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    return { providerType: this.providerType, accountSession: this.accountSession || null, notificationChannels: this.notifier.status(), paused: this.paused, lastCheckedAt: this.lastCheckedAt, pollIntervalSeconds: this.pollIntervalMs / 1000, minNotificationIntervalSeconds: this.minNotificationIntervalMs / 1000, targets: this.targets, unmonitoredInstances: this.unmonitoredInstances, events: this.events, approvals };
+    const market = { ...this.market, checking: Boolean(this.marketRun) };
+    return { providerType: this.providerType, accountSession: this.accountSession || null, notificationChannels: this.notifier.status(), paused: this.paused, lastCheckedAt: this.lastCheckedAt, pollIntervalSeconds: this.pollIntervalMs / 1000, minNotificationIntervalSeconds: this.minNotificationIntervalMs / 1000, targets: this.targets, unmonitoredInstances: this.unmonitoredInstances, events: this.events, approvals, market };
   }
 
   start() {
     const tick = () => {
+      this.checkMarket();
       if (this.inFlight?.provider === this.provider) return;
       this.check().catch((error) => this.event('error', `检测失败：${error.message}`));
     };
@@ -211,5 +273,5 @@ export class Monitor {
     this.timer.unref?.();
   }
 
-  stop() { if (this.timer) clearInterval(this.timer); }
+  stop() { this.cancelMarket(); if (this.timer) clearInterval(this.timer); }
 }

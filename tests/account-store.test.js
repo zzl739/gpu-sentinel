@@ -44,6 +44,49 @@ test('account activation persists and deletion removes the selected account', ()
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
+test('market preferences stay private to each account across switches, restarts and login updates', () => {
+  const { directory, filePath, store } = fixture();
+  try {
+    const sub = store.saveAccount({ name: 'sub', authorization: 'sub-auth', cookie: 'sub-cookie', instanceUuids: ['s'] });
+    assert.equal(store.getActive().marketSettings, undefined);
+    const subSettings = { enabled: true, all: false, models: ['RTX 5090', 'RTX 3080'] };
+    store.saveMarketSettings(sub.id, subSettings);
+    const main = store.saveAccount({ accountType: 'main', name: 'personal', authorization: 'main-auth', cookie: '', instanceUuids: ['m'] });
+    assert.equal(store.getActive().marketSettings, undefined);
+    const mainSettings = { enabled: true, all: true, models: [] };
+    const records = [['machine-a', 5000]];
+    store.saveNotificationThrottle(records);
+    const encrypted = store.read().accounts.map(account => account.credentials);
+    store.saveMarketSettings(main.id, { ...mainSettings, extra: 'ignored' });
+    assert.deepEqual(store.read().accounts.map(account => account.credentials), encrypted);
+    assert.deepEqual(store.notificationThrottle(), records);
+    const reopened = new AccountStore({ filePath, protect: store.protect, unprotect: store.unprotect });
+    assert.deepEqual(reopened.getActive().marketSettings, mainSettings);
+    assert.deepEqual(reopened.getAccount(sub.id).marketSettings, subSettings);
+    assert.equal(reopened.list().some(account => 'marketSettings' in account), false);
+    assert.deepEqual(reopened.activate(sub.id).marketSettings, subSettings);
+    reopened.saveAccount({ id: sub.id, name: 'sub', authorization: 'new-auth', cookie: 'new-cookie', instanceUuids: ['s2'] });
+    assert.deepEqual(reopened.getActive().marketSettings, subSettings);
+    assert.equal(reopened.getActive().authorization, 'new-auth');
+    assert.deepEqual(reopened.activate(main.id).marketSettings, mainSettings);
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('market settings reject stale, missing and removed accounts without changing the store', () => {
+  const { directory, store } = fixture();
+  try {
+    const settings = { enabled: false, all: false, models: [] };
+    assert.throws(() => store.saveMarketSettings('missing', settings), { statusCode: 409 });
+    const first = store.saveAccount({ name: 'first', authorization: 'a1', cookie: 'c1', instanceUuids: ['i1'] });
+    const second = store.saveAccount({ name: 'second', authorization: 'a2', cookie: 'c2', instanceUuids: ['i2'] });
+    const original = store.read();
+    assert.throws(() => store.saveMarketSettings(first.id, settings), { statusCode: 409 });
+    assert.deepEqual(store.read(), original);
+    store.remove(second.id);
+    assert.throws(() => store.saveMarketSettings(second.id, settings), { statusCode: 409 });
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
 test('notification throttle persists independently of account selection', () => {
   const { directory, filePath, store } = fixture();
   try {

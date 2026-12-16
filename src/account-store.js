@@ -142,7 +142,7 @@ export class AccountStore {
 
   list() {
     const data = this.read();
-    return data.accounts.map(({ credentials, ...account }) => ({ ...account, active: account.id === data.activeAccountId }));
+    return data.accounts.map(({ credentials, marketSettings, ...account }) => ({ ...account, active: account.id === data.activeAccountId }));
   }
 
   saveAccount({ id = '', name, accountType = 'sub', authorization, cookie, appVersion = '', instanceUuids }) {
@@ -193,6 +193,20 @@ export class AccountStore {
   getActive() {
     const data = this.read();
     return data.activeAccountId ? this.getAccount(data.activeAccountId) : null;
+  }
+
+  saveMarketSettings(accountId, settings) {
+    const data = this.read();
+    const account = data.accounts.find(item => item.id === accountId);
+    if ((!account && accountId !== null) || data.activeAccountId !== accountId) {
+      throw Object.assign(new Error('当前监控账号已变更，请刷新后重试'), { statusCode: 409 });
+    }
+    const { enabled, all, models, region } = settings;
+    const saved = { enabled, all, models: [...models], ...(region ? { region } : {}) };
+    if (account) account.marketSettings = saved;
+    else data.environmentMarketSettings = saved;
+    this.write(data);
+    return saved;
   }
 
   notificationThrottle() {

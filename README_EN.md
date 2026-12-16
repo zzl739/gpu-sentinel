@@ -4,6 +4,8 @@
 
 GPU Sentinel watches **existing AutoDL instances** on the original host. When a stopped instance has enough idle GPUs, it can notify you via Bark, ServerChan or a webhook. Starting an instance always requires a manual decision. No new rentals, migration, automatic starts or shutdowns.
 
+**Optional market alerts:** Open 算力市场, choose a region or all public regions, check GPU models or 全部型号 (all GPUs), then click 开启监控. A personal or sub-account can be bound without an instance. Market alerts cover pay-as-you-go listings and link to the marketplace, never to a power-on action. Preferences are off by default and saved per account. The main pause button pauses both monitors.
+
 ![Dashboard with simulated availability and a manual start decision](docs/implementation-desktop.png)
 
 [Mobile dashboard and start confirmation](docs/implementation-mobile.png) · [Mobile notification settings](docs/notifications-mobile.png)

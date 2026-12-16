@@ -109,3 +109,67 @@ test('a multi-target Bark summary sends only one request and opens the dashboard
   assert.match(sent[0].body, /one.*\ntwo/);
   assert.equal(sent[0].url, 'https://gpu.example.test/');
 });
+
+test('market notifications merge hosts per channel with no instance approvals or raw upstream data', async () => {
+  const calls = [];
+  const notifier = new Notifier({
+    barkDeviceKey: 'fixture', serverChanSendKey: 'fixture', webhookUrl: 'https://hooks.example.test/market'
+  }, async (url, { body }) => {
+    calls.push({ url, body });
+    return response({ payload: { code: url.includes('api.day.app') ? 200 : 0 } });
+  });
+  const hosts = [
+    { machineId: 'a', name: 'A机', region: '西北B区', model: 'RTX 5090', idle: 3, price: 2.8 },
+    { machineId: 'b', name: 'B机', region: '北京A区', model: 'RTX 4090', idle: 1, price: null }
+  ];
+  const result = await notifier.sendMarketAvailability(hosts.map(host => ({
+    ...host, password: 'sensitive', approvalUrl: 'https://example.test/approve/fixture', raw: { secret: 'sensitive' }
+  })));
+  assert.deepEqual(result, { attempted: 3, succeeded: 3, errors: [] });
+  assert.equal(calls.length, 3);
+  const bark = JSON.parse(calls.find(call => call.url.includes('api.day.app')).body);
+  const serverChan = calls.find(call => call.url.includes('sctapi.ftqq.com')).body;
+  const webhook = JSON.parse(calls.find(call => call.url.includes('hooks.example.test')).body);
+  assert.match(bark.title, /市场可租.*2 台主机.*单机最多空闲 3 卡/);
+  assert.equal(serverChan.get('title'), bark.title);
+  assert.equal(webhook.title, bark.title);
+  assert.equal(bark.url, 'https://www.autodl.com/market/list');
+  assert.ok(serverChan.get('desp').includes(bark.url));
+  for (const text of [bark.body, serverChan.get('desp'), webhook.description]) {
+    assert.match(text, /RTX 5090.*西北B区\s+空闲 3 卡.*A机.*¥2\.80\/卡时/);
+    assert.match(text, /RTX 4090.*北京A区\s+空闲 1 卡.*B机/);
+    assert.match(text, /市场可租/);
+    assert.match(text, /不可跨机相加/);
+    assert.doesNotMatch(text, /开机|approve|sensitive|¥0\.00|null/);
+  }
+  assert.deepEqual(webhook, {
+    event: 'market.available', title: bark.title, description: bark.body, marketUrl: bark.url,
+    totalMachines: 2, totalIdle: 4, machines: hosts
+  });
+});
+
+test('market preview bounds large groups, retains another region and respects the channel selection', async () => {
+  const sent = [];
+  const notifier = new Notifier({
+    barkDeviceKey: 'fixture', serverChanSendKey: 'fixture', notificationChannels: ['bark']
+  }, async (url, { body }) => {
+    assert.equal(url, 'https://api.day.app/push');
+    sent.push(JSON.parse(body));
+    return response({ payload: { code: 200 } });
+  });
+  const hosts = Array.from({ length: 50 }, (_, i) => ({
+    machineId: String(i), name: 'A'.repeat(500), region: '北京A区', model: 'RTX 5090', idle: 3, price: 3.2
+  }));
+  hosts[49].name = 'A机';
+  hosts[49].idle = 8;
+  hosts.push({ machineId: 'last', name: 'B机', region: '西北B区', model: 'RTX 5090', idle: 2, price: null });
+  assert.equal((await notifier.sendMarketAvailability([])).attempted, 0);
+  assert.equal((await notifier.sendMarketAvailability(hosts)).succeeded, 1);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].title, /51 台主机.*单机最多空闲 8 卡/);
+  assert.match(sent[0].body, /空闲 8 卡.*A机/);
+  assert.match(sent[0].body, /西北B区\s+空闲 2 卡.*B机/);
+  assert.match(sent[0].body, /另有 43 台主机/);
+  assert.equal(sent[0].body.match(/北京A区/g).length, 1);
+  assert.ok(sent[0].body.length < 1000);
+});

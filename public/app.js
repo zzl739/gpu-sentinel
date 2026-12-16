@@ -1,3 +1,5 @@
+import { marketPanel } from './market.js';
+
 const state = { dashboard: null, activeApproval: null, autoDlSessionToken: null, accountFormRevision: 0, savingAccount: false, capabilities: null, adminAuthenticated: false };
 const $ = (selector) => document.querySelector(selector);
 const fmtTime = (value) => value ? new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date(value)) : '—';
@@ -13,6 +15,7 @@ const legacyViews = new Map([
 ]);
 const views = [...document.querySelectorAll('main > [data-view]')];
 const navigation = [...document.querySelectorAll('#navigation a')];
+const market = marketPanel({ api, render, refresh, toast, fmtTime, escapeHtml });
 
 function syncNavigation() {
   const requested = legacyViews.get(location.hash) || (location.hash.startsWith('#/') ? location.hash.slice(2) : 'monitor');
@@ -24,6 +27,7 @@ function syncNavigation() {
     else link.removeAttribute('aria-current');
   }
   document.title = 'GPU 哨兵 · ' + active.textContent;
+  if (view === 'market' && state.dashboard) market.update(state.dashboard);
   if (location.hash && location.hash !== active.hash) history.replaceState(null, '', active.hash);
 }
 window.addEventListener('hashchange', () => {
@@ -61,6 +65,7 @@ function showLogin(message = '') {
   dashboardRevision++;
   state.adminAuthenticated = false;
   state.dashboard = null;
+  market.reset();
   selectApproval(null);
   showAccountManager(false);
   setAccountForm();
@@ -187,6 +192,7 @@ function render(dashboard) {
   $('#testNotificationButton').disabled = !enabled || $('#testNotificationButton').hasAttribute('aria-busy');
   $('#testNotificationButton').textContent = enabled ? '发送测试通知' : '未启用通知渠道';
   renderTargets(dashboard);
+  market.update(dashboard);
   $('#recentEvents').innerHTML = dashboard.events.slice(0, 6).map(event => eventRow(event)).join('') || '<li class="empty">暂无活动</li>';
   renderEvents();
   const tokenFromPath = location.pathname.match(/^\/approve\/([^/]+)/)?.[1];
@@ -471,9 +477,10 @@ $('#accountForm').addEventListener('submit', async (event) => {
       <input type="checkbox" name="instanceUuid" value="${escapeHtml(instance.id)}" ${selected.has(instance.id) ? 'checked' : ''}>
       <span><strong>${escapeHtml(instance.name)}</strong><small>${escapeHtml(instance.model)} · ${escapeHtml(instance.region)} · ${escapeHtml(instance.status)}</small></span>
     </label>`).join('') || '<p class="empty">当前账号没有可选择的实例</p>';
-    $('#instanceSelection').hidden = result.instances.length === 0;
+    $('#instanceSelection').hidden = false;
+    $('#instanceSelection .primary').hidden = result.instances.length === 0;
     $('#accountFeedback').hidden = false;
-    $('#accountFeedback').textContent = result.instances.length ? '验证成功，请在下方选择实例。' : '当前账号没有可监控的实例。';
+    $('#accountFeedback').textContent = result.instances.length ? '验证成功，请选择实例，或仅绑定账号看市场。' : '验证成功。没有实例也可以监控市场。';
     $('#instanceChoices input')?.focus();
   } catch (error) {
     if (revision === state.accountFormRevision) {
@@ -487,9 +494,11 @@ $('#accountForm').addEventListener('submit', async (event) => {
 $('#instanceSelection').addEventListener('submit', async (event) => {
   event.preventDefault();
   if (!state.autoDlSessionToken || state.savingAccount) return;
-  const button = event.currentTarget.querySelector('button[type="submit"]');
-  const instanceUuids = [...event.currentTarget.querySelectorAll('input[name="instanceUuid"]:checked')].map((input) => input.value);
-  if (!instanceUuids.length) return toast('请至少选择一个实例');
+  const marketOnly = event.submitter === $('#bindMarketOnly');
+  const button = event.submitter || event.currentTarget.querySelector('.primary');
+  const instanceUuids = marketOnly ? [] : [...event.currentTarget.querySelectorAll('input[name="instanceUuid"]:checked')].map((input) => input.value);
+  if (!marketOnly && !instanceUuids.length) return toast('请至少选择一个实例');
+  if (marketOnly && $('#accountId').value && !confirm('仅绑定账号将取消此账号原来的实例监控。确定继续吗？')) return;
   if (!$('#accountName').reportValidity()) return;
   state.savingAccount = true;
   $('#accountType').disabled = true;
@@ -500,6 +509,7 @@ $('#instanceSelection').addEventListener('submit', async (event) => {
       body: JSON.stringify({
         token: state.autoDlSessionToken,
         instanceUuids,
+        marketOnly,
         name: $('#accountName').value,
         accountId: $('#accountId').value
       })
@@ -507,7 +517,8 @@ $('#instanceSelection').addEventListener('submit', async (event) => {
     setAccountForm();
     render(dashboard);
     await loadAccounts();
-    toast('已开始监控所选实例');
+    if (marketOnly) location.hash = '#/market';
+    toast(marketOnly ? '账号已绑定，请选择市场 GPU 型号' : '已开始监控所选实例');
   } catch (error) { toast(error.message); }
   finally {
     state.savingAccount = false;

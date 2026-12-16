@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#07111e">
   <title>GPU 哨兵 · 监控面板</title>
-  <meta name="description" content="查看 AutoDL 实例的空闲 GPU、通知状态和开机确认请求。">
+  <meta name="description" content="查看 AutoDL 实例状态、订阅算力市场 GPU 空卡提醒和确认实例开机。">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -27,6 +27,7 @@
       <a class="brand" href="#/monitor"><span class="brand-mark" aria-hidden="true">◇</span>GPU 哨兵</a>
       <nav id="navigation" aria-label="主导航">
         <a href="#/monitor">监控台</a>
+        <a href="#/market">算力市场</a>
         <a href="#/accounts" hidden>账号管理</a>
         <a href="#/logs">活动日志</a>
         <a href="#/settings">通知与安全</a>
@@ -80,6 +81,7 @@
               </div>
               <div class="approval-foot"><span id="linkHint">一次性确认链接</span><button id="copyLink">复制确认链接</button></div>
             </section>
+            <a class="panel market-overview" id="marketOverview" href="#/market" hidden><strong>算力市场</strong><span></span></a>
           </div>
           <section class="panel recent">
             <div class="panel-title"><h2>最近活动</h2><a href="#/logs">查看日志 →</a></div>
@@ -88,6 +90,45 @@
         </div>
       </div>
 
+      <section class="view" data-view="market" aria-labelledby="marketTitle" hidden>
+        <div class="market-heading">
+          <div>
+            <h1 id="marketTitle">算力市场</h1>
+            <p class="muted" id="marketAccount"></p>
+          </div>
+          <a href="https://www.autodl.com/market/list" target="_blank" rel="noopener noreferrer">打开 AutoDL 市场 ↗</a>
+        </div>
+        <section class="panel">
+          <div class="panel-title">
+            <h2>空卡提醒 <span id="marketState"></span></h2>
+            <button id="marketToggle" type="button" role="switch" aria-label="算力市场空卡提醒" aria-checked="false" disabled>开启监控</button>
+          </div>
+          <div id="marketUnavailable" class="empty" hidden>请先在<a href="#/accounts">账号管理</a>启用一个 AutoDL 主账号或子账号。</div>
+          <div id="marketEditor" hidden>
+            <div class="market-filters">
+              <label>地区<select id="marketRegion"><option value="">全部地区</option></select></label>
+              <label>GPU 型号<input type="search" id="marketSearch" placeholder="搜索型号，例如 5090" autocomplete="off"></label>
+              <label class="market-all"><input type="checkbox" id="marketAll">全部型号</label>
+            </div>
+            <div id="marketChoices" role="group" aria-label="选择监控的 GPU 型号"></div>
+            <p id="marketNoMatch" class="empty" hidden>没有匹配的型号</p>
+            <div class="market-edit-actions">
+              <span class="muted" id="marketSelection"></span>
+              <button id="marketApply" class="primary" type="button" hidden>保存更改</button>
+            </div>
+          </div>
+          <div class="market-help">
+            <p id="marketFeedback" role="status"></p>
+            <button id="marketRetry" type="button" hidden>重新加载型号</button>
+            <p class="muted" id="marketChannel"></p>
+          </div>
+        </section>
+        <section class="panel" id="marketResults" hidden>
+          <div class="panel-title"><h2>可租机器 <span id="marketFound"></span></h2><span id="marketTime"></span></div>
+          <div id="marketList"></div>
+        </section>
+      </section>
+
       <section class="panel account-panel view" data-view="accounts" id="accountBinding" aria-labelledby="accountTitle" hidden>
         <div class="panel-title"><h1 id="accountTitle">AutoDL 账号管理</h1><span id="accountState" class="muted">尚未绑定</span></div>
         <div id="accountManagerContent" hidden>
@@ -95,7 +136,7 @@
             <div class="account-forms">
               <form id="accountForm" autocomplete="off">
                 <div class="account-form-heading"><h2 id="accountFormMode">新增 AutoDL 账号</h2><button id="newAccount" class="secondary" type="button" hidden>改为新增账号</button></div>
-                <p class="account-help">填写 AutoDL 网页请求标头，不要填登录密码。选定实例后才会加密保存凭证。</p>
+                <p class="account-help">填写 AutoDL 网页请求标头，不要填登录密码。验证后可选择实例或仅绑定账号监控市场，确认后才会加密保存凭证。</p>
                 <input id="accountId" type="hidden">
                 <div class="account-identity">
                   <label>账号类型<select id="accountType" name="accountType">
@@ -114,6 +155,7 @@
                 <h2 class="instance-picker-head">选择要监控的实例</h2>
                 <div id="instanceChoices" class="instance-choices"></div>
                 <button class="primary account-submit" type="submit">开始监控所选实例</button>
+                <button class="account-submit" type="submit" id="bindMarketOnly">仅绑定账号，去监控市场</button>
               </form>
             </div>
             <div class="saved-accounts">

@@ -6,6 +6,39 @@ function barkApprovalUrl(value) {
   } catch { return ''; }
 }
 
+const marketUrl = 'https://www.autodl.com/market/list';
+const marketPreviewLimit = 8;
+
+function marketSummary(machines) {
+  const label = value => String(value).replace(/[\[\]<>\s]+/g, ' ').trim().slice(0, 32);
+  const groups = new Map();
+  // Always include the host with the single-machine maximum quoted in the title.
+  for (const machine of [...machines].sort((a, b) => b.idle - a.idle)) {
+    const heading = `${label(machine.model)} · ${label(machine.region)}`;
+    if (!groups.has(heading)) groups.set(heading, []);
+    groups.get(heading).push(machine);
+  }
+  const lines = [];
+  let shown = 0;
+  let groupsRemaining = groups.size;
+  // Reserve space for other models and regions when a single group has many hosts.
+  for (const [heading, hosts] of groups) {
+    if (shown === marketPreviewLimit) break;
+    groupsRemaining--;
+    lines.push(heading);
+    const limit = Math.max(1, marketPreviewLimit - shown - groupsRemaining);
+    for (const host of hosts.slice(0, limit)) {
+      const price = host.price === null ? '' : ` · ¥${host.price.toFixed(2)}/卡时`;
+      lines.push(`空闲 ${host.idle} 卡 · ${label(host.name || host.machineId)}${price}`);
+      shown++;
+    }
+  }
+  if (shown < machines.length) lines.push(`另有 ${machines.length - shown} 台主机，请到算力市场查看。`);
+  if (machines.length > 1) lines.push('空闲卡数按主机列出，不可跨机相加。');
+  lines.push('仅提醒市场可租资源，未自动租用。');
+  return lines.join('\n');
+}
+
 export class Notifier {
   constructor(config, fetchImpl = fetch) {
     this.config = config;
@@ -124,6 +157,25 @@ export class Notifier {
       barkBody: barkUrl ? description : `${description}\n请在运行 GPU 哨兵的电脑上确认。`,
       barkUrl,
       webhookBody: { event: 'gpu.available', title, description, approvalUrl, target, items }
+    });
+  }
+
+  async sendMarketAvailability(machines) {
+    if (!machines.length) return { attempted: 0, succeeded: 0, errors: [] };
+    const items = machines.map(({ machineId, name, region, model, idle, price }) => ({
+      machineId, name, region, model, idle, price: Number.isFinite(price) ? price : null
+    }));
+    const totalIdle = items.reduce((sum, item) => sum + item.idle, 0);
+    const totalMachines = items.length;
+    const maxIdle = items.reduce((max, item) => Math.max(max, item.idle), 0);
+    const title = `AutoDL 市场可租 · ${totalMachines} 台主机，单机最多空闲 ${maxIdle} 卡`;
+    const description = marketSummary(items);
+    return this.dispatch({
+      title,
+      description: `${description.replaceAll('\n', '  \n')}\n\n[查看 AutoDL 算力市场](${marketUrl})`,
+      barkBody: description,
+      barkUrl: marketUrl,
+      webhookBody: { event: 'market.available', title, description, marketUrl, totalMachines, totalIdle, machines: items }
     });
   }
 

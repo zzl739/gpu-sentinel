@@ -12,7 +12,7 @@
     "start": "node src/server.js",
     "test": "node --test",
     "check:secrets": "node scripts/check-secrets.mjs",
-    "check": "node --check src/server.js && node --check public/app.js"
+    "check": "node --check src/server.js && node --check src/market.js && node --check public/app.js && node --check public/market.js"
   },
   "engines": {
     "node": ">=20.6.0"

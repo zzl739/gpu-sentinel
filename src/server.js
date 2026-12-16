@@ -8,6 +8,7 @@ import { Notifier } from './notifier.js';
 import { Monitor } from './monitor.js';
 import { AccountStore } from './account-store.js';
 import { AdminAuth } from './admin-auth.js';
+import { demoMarket } from './market.js';
 
 // The demo must never restore a saved account or contact a configured provider.
 const demo = process.argv.includes('--demo');
@@ -22,9 +23,11 @@ const accountStore = demo ? null : new AccountStore({
   ...(config.accountKeyPath ? { keyPath: config.accountKeyPath } : {}),
   vaultKey: config.accountVaultKey
 });
+const initialProvider = createProvider(config);
+if (demo) initialProvider.market = demoMarket;
 const monitor = new Monitor({
   ...config,
-  provider: createProvider(config),
+  provider: initialProvider,
   notifier: new Notifier(config),
   notificationThrottle: demo ? undefined : {
     read: () => accountStore.notificationThrottle(),
@@ -129,8 +132,9 @@ async function activateStoredAccount(account, { check = true } = {}) {
     accountType: account.accountType,
     selectedCount: account.instanceUuids.length,
     boundAt: account.lastUsedAt || account.updatedAt
-  });
+  }, account.marketSettings);
   if (check) {
+    monitor.checkMarket();
     try { return await monitor.check({ notify: false }); }
     catch (error) {
       if (monitor.provider === provider) monitor.event('error', `已切换账号，但首次检测失败：${error.message}`);
@@ -223,7 +227,8 @@ const server = http.createServer(async (req, res) => {
       if (!pending || pending.expiresAt <= Date.now()) return send(res, 410, { error: '账号验证已过期，请重新绑定' });
       if (body.accountId !== undefined && body.accountId !== pending.accountId) return send(res, 400, { error: '请重新验证要更新的账号' });
       const selected = Array.isArray(body.instanceUuids) ? [...new Set(body.instanceUuids.map(String))] : [];
-      if (!selected.length) return send(res, 400, { error: '请至少选择一个实例' });
+      if (!selected.length && body.marketOnly !== true) return send(res, 400, { error: '请至少选择一个实例，或选择仅监控市场' });
+      if (selected.length && body.marketOnly === true) return send(res, 400, { error: '仅监控市场时不能同时勾选实例' });
       if (selected.some((id) => !pending.instanceIds.has(id))) return send(res, 400, { error: '选择中包含当前账号以外的实例' });
       const name = String(body.name || '').trim();
       if (!name) return send(res, 400, { error: '请填写账号名称' });
@@ -255,8 +260,47 @@ const server = http.createServer(async (req, res) => {
       const id = decodeURIComponent(accountMatch[1]);
       const wasActive = accountStore.list().some((account) => account.id === id && account.active);
       accountStore.remove(id);
-      if (wasActive) monitor.setProvider(createProvider(config), null);
+      if (wasActive) monitor.setProvider(initialProvider, null, environmentMarketSettings());
       return send(res, 200, { accounts: accountStore.list(), dashboard: monitor.snapshot() });
+    }
+    if (url.pathname === '/api/market/catalog' && req.method === 'GET') {
+      if (!configurationAuthorized(req, res)) return;
+      const { provider } = monitor;
+      if (!provider.market) return send(res, 409, { error: '请先启用 AutoDL 主账号或子账号' });
+      let catalog;
+      try { catalog = await provider.market.catalog(); }
+      catch { return send(res, 502, { error: '获取 AutoDL 市场型号失败，请稍后重试' }); }
+      if (provider !== monitor.provider) return send(res, 409, { error: '账号已切换，请刷新' });
+      return send(res, 200, catalog);
+    }
+    if (url.pathname === '/api/market/settings' && req.method === 'POST') {
+      if (!configurationAuthorized(req, res)) return;
+      const body = await readJson(req);
+      const { provider, market } = monitor;
+      const accountId = monitor.accountSession?.id ?? null;
+      if (!provider.market || body.accountId !== accountId) return send(res, 409, { error: '当前账号不可用或已切换，请刷新后重试' });
+      if (typeof body.enabled !== 'boolean') return send(res, 400, { error: '请选择是否开启市场监控' });
+      // Turning monitoring off must work even if the upstream catalog is unavailable.
+      let settings = { ...market.settings, enabled: false };
+      if (body.enabled) {
+        const { all, models, region = '' } = body;
+        if (typeof all !== 'boolean' || !Array.isArray(models) || (!all && !models.length) || (all && models.length)) {
+          return send(res, 400, { error: '请勾选 GPU 型号或选择全部型号' });
+        }
+        let catalog;
+        try { catalog = await provider.market.catalog(); }
+        catch { return send(res, 502, { error: '获取 AutoDL 市场型号失败，请稍后重试' }); }
+        if (market !== monitor.market) return send(res, 409, { error: '账号或设置已改变，请刷新' });
+        if ((region !== '' && !catalog.regions.includes(region)) || models.some(model => !catalog.models.includes(model))) {
+          return send(res, 400, { error: '不支持的地区或 GPU 型号，请重新选择' });
+        }
+        settings = { enabled: true, all, region, models: [...new Set(models)] };
+      }
+      if (!demo) accountStore.saveMarketSettings(accountId, settings);
+      monitor.resetMarket(settings);
+      monitor.event('system', settings.enabled ? '算力市场监控已启用：' + (settings.all ? '全部 GPU' : settings.models.join('、')) : '算力市场监控已关闭');
+      monitor.checkMarket();
+      return send(res, 200, monitor.snapshot());
     }
     if (url.pathname === '/api/notifications/test' && req.method === 'POST') {
       if (!configurationAuthorized(req, res)) return;
@@ -268,6 +312,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === '/api/monitor/check' && req.method === 'POST') {
       if (!configurationAuthorized(req, res)) return;
+      monitor.checkMarket();
       return send(res, 200, await monitor.check());
     }
     if (url.pathname === '/api/monitor/pause' && req.method === 'POST') {
@@ -293,12 +338,17 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+function environmentMarketSettings() {
+  return config.provider === 'autodl-standard' ? accountStore.read().environmentMarketSettings : undefined;
+}
+
 server.listen(config.port, config.host, () => {
   if (demo) monitor.publicBaseUrl = `http://127.0.0.1:${server.address().port}`;
   console.log(`GPU 哨兵运行于 ${monitor.publicBaseUrl}`);
   try {
     const activeAccount = accountStore?.getActive();
     if (activeAccount) activateStoredAccount(activeAccount, { check: false });
+    else monitor.resetMarket(environmentMarketSettings());
   } catch (error) {
     monitor.event('error', `恢复本地账号失败：${error.message}`);
   }

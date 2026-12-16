@@ -36,6 +36,14 @@ test('isolated demo does not load a saved account, send notifications or bind re
     const post = (path, body, headers = {}) => fetch(base + path, { method: 'POST', body, headers });
     assert.equal((await post('/api/autodl/session/inspect', '{}')).status, 403);
     assert.equal((await post('/api/notifications/test', '{}')).status, 403);
+    const catalog = await (await fetch(base + '/api/market/catalog')).json();
+    assert.ok(catalog.models.includes('RTX 5090'));
+    const settings = JSON.stringify({ accountId: null, enabled: true, all: false, models: ['RTX 5090'] });
+    assert.equal((await post('/api/market/settings', settings, { origin: 'https://other.example' })).status, 403);
+    assert.equal((await post('/api/market/settings', settings)).status, 200);
+    const after = await (await fetch(base + '/api/dashboard')).json();
+    assert.deepEqual(after.market.machines.map(m => m.model), ['RTX 5090']);
+    assert.deepEqual(after.approvals, dashboard.approvals);
     assert.equal((await post('/api/monitor/pause', '{}', { origin: 'https://other.example' })).status, 403);
     const invalid = await post('/api/monitor/pause', 'fixture-private-value');
     assert.equal(invalid.status, 400);
@@ -93,6 +101,10 @@ test('remote account management requires HTTPS and accepts an HttpOnly admin ses
     assert.equal(wrongKey.status, 401);
     const dashboardWithoutLogin = await fetch(`${baseUrl}/api/dashboard`, { headers: { ...remoteHeaders, 'x-forwarded-proto': 'https' } });
     assert.equal(dashboardWithoutLogin.status, 401);
+    for (const [path, method] of [['catalog', 'GET'], ['settings', 'POST']]) {
+      const denied = await fetch(baseUrl + '/api/market/' + path, { method, headers: { ...remoteHeaders, 'x-forwarded-proto': 'https' } });
+      assert.equal(denied.status, 401);
+    }
     const authorized = await fetch(`${baseUrl}/api/autodl/accounts`, { headers: { ...remoteHeaders, 'x-forwarded-proto': 'https', 'x-app-key': 'test-admin-key' } });
     assert.equal(authorized.status, 200);
     assert.deepEqual((await authorized.json()).accounts, []);
@@ -135,11 +147,21 @@ test('binds and switches personal and sub-accounts with isolated routes and appr
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-sentinel-two-accounts-'));
   const upstreamCalls = [];
   const upstream = createServer((req, res) => {
+    const market = {
+      '/api/v1/machine/gpu_type': [{ gpu_name: 'RTX 5090' }],
+      '/api/v1/region/list': [{ region_name: '西北区', region_sign: 'west-B' }],
+      '/api/v1/machine/region/gpu_type': [{ 'RTX 5090': { idle_gpu_num: 1, total_gpu_num: 4 } }]
+    }[req.url];
+    if (market) {
+      assert.equal(req.headers.authorization, req.method === 'GET' ? undefined : 'fixture-main');
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ code: 'Success', data: market }));
+    }
     upstreamCalls.push({ path: req.url, auth: req.headers.authorization, cookie: req.headers.cookie, version: req.headers.appversion });
     const list = {
       '/api/v1/instance': [{ uuid: 'personal-1', status: 'shutdown', machine_id: 'main-machine', region_sign: 'west-B' }, { uuid: 'personal-2', status: 'running' }],
       '/api/v1/sub_user/instance': [{ uuid: 'sub-1', status: 'running' }],
-      '/api/v1/user/machine/list': [{ machine_id: 'main-machine', gpu_idle_num: 1 }]
+      '/api/v1/user/machine/list': [{ machine_id: 'main-machine', gpu_idle_num: 1, gpu_name: 'RTX 5090', region_name: '西北区', gpu_order_num: 1 }]
     }[req.url];
     res.writeHead(list ? 200 : 404, { 'content-type': 'application/json' });
     res.end(JSON.stringify(list ? { code: 'Success', data: { list } } : { code: 'UnexpectedEndpoint' }));
@@ -201,10 +223,37 @@ test('binds and switches personal and sub-accounts with isolated routes and appr
     assert.doesNotMatch(JSON.stringify(accounts), /fixture-main|fixture-sub/);
     const updated = await api(inspect, { accountType: 'main', accountId: mainDashboard.accountSession.id, authorization: 'fixture-main', appVersion: 'v0.0.1' });
     assert.deepEqual(updated.selectedInstanceUuids, ['personal-1']);
+    const marketPath = '/api/market/settings';
+    const prefs = { accountId: mainDashboard.accountSession.id, enabled: true, all: false, models: ['RTX 5090'], region: '西北区' };
+    await api(marketPath, { ...prefs, models: [] }, 400);
+    await api(marketPath, { ...prefs, models: ['CPU'] }, 400);
+    await api(marketPath, { ...prefs, region: 'unknown' }, 400);
+    await api(marketPath, { ...prefs, accountId: subId }, 409);
+    await api(marketPath, prefs);
+    let dashboard;
+    for (let n = 0; n < 50; n++) {
+      dashboard = await api('/api/dashboard');
+      if (!dashboard.market.checking) break;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.equal(dashboard.market.machines.length, 1);
+    assert.deepEqual(dashboard.approvals, mainDashboard.approvals);
     const activeSub = await api(`/api/autodl/accounts/${subId}`, {});
     assert.equal(activeSub.accountSession.accountType, 'sub');
+    assert.equal(activeSub.market.settings.enabled, false);
+    assert.deepEqual(activeSub.market.machines, []);
+    await api(marketPath, prefs, 409);
     assert.deepEqual(activeSub.unmonitoredInstances, []);
     await api(`/api/approvals/${mainDashboard.approvals[0].token}/decision`, { decision: 'approve' }, 404);
+    const restored = await api('/api/autodl/accounts/' + prefs.accountId, {});
+    assert.deepEqual(restored.market.settings, { enabled: true, all: false, models: ['RTX 5090'], region: '西北区' });
+    const off = await api(marketPath, { enabled: false, accountId: prefs.accountId });
+    assert.equal(off.market.settings.enabled, false);
+    assert.deepEqual(off.market.settings.models, prefs.models);
+    const only = await api(select, { token: updated.token, accountId: prefs.accountId, name: 'market', instanceUuids: [], marketOnly: true });
+    assert.equal(only.unmonitoredInstances.length, 2);
+    assert.deepEqual(only.approvals, []);
+    assert.deepEqual(only.targets, []);
     assert.equal(upstreamCalls.some(({ path }) => path.endsWith('/power_on')), false);
     for (const call of upstreamCalls) {
       const isSub = call.path.includes('/sub_user/');
