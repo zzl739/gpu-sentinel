@@ -1,3 +1,6 @@
+import { BarkTransportError, postBarkWithFallback } from './bark-transport.js';
+import { rentalUrl } from './market.js';
+
 function barkApprovalUrl(value) {
   try {
     const url = new URL(value);
@@ -6,19 +9,20 @@ function barkApprovalUrl(value) {
   } catch { return ''; }
 }
 
-const marketUrl = 'https://www.autodl.com/market/list';
+const marketListUrl = 'https://www.autodl.com/market/list';
 const marketPreviewLimit = 8;
 
 function marketSummary(machines) {
   const label = value => String(value).replace(/[\[\]<>\s]+/g, ' ').trim().slice(0, 32);
   const groups = new Map();
-  // Always include the host with the single-machine maximum quoted in the title.
-  for (const machine of [...machines].sort((a, b) => b.idle - a.idle)) {
+  for (const machine of machines) {
     const heading = `${label(machine.model)} · ${label(machine.region)}`;
     if (!groups.has(heading)) groups.set(heading, []);
     groups.get(heading).push(machine);
   }
   const lines = [];
+  const first = machines[0];
+  if (first.rentalUrl) lines.push(`点击直达 ${label(first.name || first.machineId)} 的租用页（默认 1 卡）`);
   let shown = 0;
   let groupsRemaining = groups.size;
   // Reserve space for other models and regions when a single group has many hosts.
@@ -26,7 +30,9 @@ function marketSummary(machines) {
     if (shown === marketPreviewLimit) break;
     groupsRemaining--;
     lines.push(heading);
-    const limit = Math.max(1, marketPreviewLimit - shown - groupsRemaining);
+    // Keep the single-host maximum visible even if a linkable host was promoted above it.
+    const minimum = shown === 0 && hosts[1]?.idle > first.idle ? 2 : 1;
+    const limit = Math.max(minimum, marketPreviewLimit - shown - groupsRemaining);
     for (const host of hosts.slice(0, limit)) {
       const price = host.price === null ? '' : ` · ¥${host.price.toFixed(2)}/卡时`;
       lines.push(`空闲 ${host.idle} 卡 · ${label(host.name || host.machineId)}${price}`);
@@ -40,9 +46,12 @@ function marketSummary(machines) {
 }
 
 export class Notifier {
-  constructor(config, fetchImpl = fetch) {
+  constructor(config, fetchImpl) {
     this.config = config;
-    this.fetch = fetchImpl;
+    this.fetch = fetchImpl ?? fetch;
+    this.barkFetch = fetchImpl ?? (config.barkFallbackProxy
+      ? (url, options) => postBarkWithFallback(url, options, config.barkFallbackProxy)
+      : fetch);
   }
 
   status() {
@@ -91,7 +100,7 @@ export class Notifier {
     return { channel: 'webhook', ok: true };
   }
 
-  async sendBark(title, body, url) {
+  async sendBark(title, body, url, signal) {
     let endpoint;
     try {
       endpoint = new URL(this.config.barkBaseUrl || 'https://api.day.app');
@@ -100,26 +109,30 @@ export class Notifier {
     } catch { throw new Error('BARK_BASE_URL 必须是有效的 HTTPS 服务地址，不含密钥或请求参数'); }
     let response;
     try {
-      response = await this.fetch(endpoint.href, {
+      const timeout = AbortSignal.timeout(this.config.barkFallbackProxy ? 15000 : 10000);
+      response = await this.barkFetch(endpoint.href, {
         method: 'POST',
         headers: { 'content-type': 'application/json; charset=utf-8' },
         body: JSON.stringify({ device_key: this.config.barkDeviceKey, title, body, group: 'GPU 哨兵', ...(url ? { url } : {}) }),
         redirect: 'error',
-        signal: AbortSignal.timeout(10_000)
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout
       });
-    } catch { throw new Error('无法连接 Bark 推送服务，请检查网络和服务地址'); }
+    } catch (error) {
+      if (error instanceof BarkTransportError) throw error;
+      throw new Error('无法连接 Bark 推送服务，请检查网络和服务地址');
+    }
     if (!response.ok) throw new Error(`Bark 推送失败（HTTP ${response.status}）`);
     const payload = await response.json().catch(() => null);
     if (payload?.code !== 200) throw new Error('Bark 未确认推送成功，请检查设备密钥和服务地址');
     return { channel: 'bark', ok: true };
   }
 
-  async dispatch({ title, description, webhookBody, barkBody, barkUrl }) {
+  async dispatch({ title, description, webhookBody, barkBody, barkUrl }, signal) {
     const jobs = [];
     const enabled = this.status();
     if (enabled.webhook) jobs.push(this.sendWebhook(webhookBody));
     if (enabled.serverChan) jobs.push(this.sendServerChan(title, description));
-    if (enabled.bark) jobs.push(this.sendBark(title, barkBody, barkUrl));
+    if (enabled.bark) jobs.push(this.sendBark(title, barkBody, barkUrl, signal));
     const results = await Promise.allSettled(jobs);
     const errors = results.filter((item) => item.status === 'rejected').map((item) => item.reason?.message || '通知发送失败');
     return {
@@ -129,7 +142,7 @@ export class Notifier {
     };
   }
 
-  async sendAvailability(target, approvalUrl) {
+  async sendAvailability(target, approvalUrl, signal) {
     const title = `${target.model} ${target.availabilityLabel || '可用'}，需要确认开机`;
     const description = `${target.name}｜${target.region}｜¥${target.price.toFixed(2)}/小时`;
     const barkUrl = barkApprovalUrl(approvalUrl);
@@ -139,12 +152,12 @@ export class Notifier {
       barkBody: barkUrl ? description : `${description}\n当前没有手机可打开的 HTTPS 确认链接，请在电脑上确认。`,
       barkUrl,
       webhookBody: { event: 'gpu.available', title, description, approvalUrl, target }
-    });
+    }, signal);
   }
 
-  async sendAvailabilities(items) {
+  async sendAvailabilities(items, signal) {
     const [{ target, approvalUrl }] = items;
-    if (items.length === 1) return this.sendAvailability(target, approvalUrl);
+    if (items.length === 1) return this.sendAvailability(target, approvalUrl, signal);
     const title = `${items.length} 个 GPU 实例可确认开机`;
     const summaries = items.slice(0, 8).map(({ target: item }) => `${item.name}（${item.model}）`);
     if (items.length > summaries.length) summaries.push(`另有 ${items.length - summaries.length} 个，请在面板查看。`);
@@ -157,26 +170,34 @@ export class Notifier {
       barkBody: barkUrl ? description : `${description}\n请在运行 GPU 哨兵的电脑上确认。`,
       barkUrl,
       webhookBody: { event: 'gpu.available', title, description, approvalUrl, target, items }
-    });
+    }, signal);
   }
 
-  async sendMarketAvailability(machines) {
+  async sendMarketAvailability(machines, signal) {
     if (!machines.length) return { attempted: 0, succeeded: 0, errors: [] };
-    const items = machines.map(({ machineId, name, region, model, idle, price }) => ({
-      machineId, name, region, model, idle, price: Number.isFinite(price) ? price : null
-    }));
+    const items = machines.map(({ machineId, name, region, regionSign, model, idle, price }) => {
+      const url = rentalUrl({ machineId, regionSign });
+      return {
+        machineId, name, region, model, idle, price: Number.isFinite(price) ? price : null,
+        ...(url ? { rentalUrl: url } : {})
+      };
+    }).sort((a, b) => b.idle - a.idle);
     const totalIdle = items.reduce((sum, item) => sum + item.idle, 0);
     const totalMachines = items.length;
-    const maxIdle = items.reduce((max, item) => Math.max(max, item.idle), 0);
+    const maxIdle = items[0].idle;
+    const firstDirect = items.findIndex(item => item.rentalUrl);
+    if (firstDirect > 0) items.unshift(...items.splice(firstDirect, 1));
+    const marketUrl = items[0].rentalUrl || marketListUrl;
+    const action = items[0].rentalUrl ? '打开首台主机的租用页' : '查看 AutoDL 算力市场';
     const title = `AutoDL 市场可租 · ${totalMachines} 台主机，单机最多空闲 ${maxIdle} 卡`;
     const description = marketSummary(items);
     return this.dispatch({
       title,
-      description: `${description.replaceAll('\n', '  \n')}\n\n[查看 AutoDL 算力市场](${marketUrl})`,
+      description: `${description.replaceAll('\n', '  \n')}\n\n[${action}](${marketUrl})`,
       barkBody: description,
       barkUrl: marketUrl,
       webhookBody: { event: 'market.available', title, description, marketUrl, totalMachines, totalIdle, machines: items }
-    });
+    }, signal);
   }
 
   async sendTest() {

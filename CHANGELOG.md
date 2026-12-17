@@ -2,6 +2,10 @@
 
 ## 尚未发布
 
+- 「算力市场」新增[指定机器租用入口](docs/market.md)。点型号旁的「空闲 N ↗」优先选该型号可租卡数最多的主机，点「去租用」所在行可指定主机。默认按量计费、1 卡，不自动下单。
+- Bark、Server酱和 Webhook 的合并提醒优先打开本轮通知中可租卡数最多、支持直达的机器。Webhook 增加可选的 `machines[].rentalUrl`，`marketUrl` 可能指向具体机器；编号不全时仍可查看市场。
+- 拆分实例和市场的暂停、继续及在途查询取消。原 `POST /api/monitor/pause` 和 `POST /api/monitor/check` 现在只控制实例。市场使用 `POST /api/market/pause`，暂停时保留筛选。需要维护时可用 `GPU_SENTINEL_START_PAUSED=true` 静默启动。
+- 支持按需设置 [Bark 本机备用代理](docs/notifications.md)。仅在消息提交前的部分直连故障下尝试一次；收到 HTTP 错误或提交后响应不明时不会自动重发。
 - 新增按账号保存的「算力市场」空卡提醒：可选地区、全选或多选 GPU 型号，按机器独立限频。支持未租机账号，只提醒，不自动租用。
 - 修复部分 Windows 系统无法保存中文桌面快捷方式的问题，并验证项目路径和目标目录同时包含中文、空格时的重复安装。
 

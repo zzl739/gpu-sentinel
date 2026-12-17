@@ -2,9 +2,27 @@
 
 本机版适合电脑开着、在电脑上确认开机的场景。关机、睡眠或退出 Windows 登录后，不能依靠它持续监控。需要全天监控或在手机上确认开机，请看 [Docker / 1Panel 部署指南](deployment.md)。
 
+| 入口 | 地址 | 读取的配置 |
+| --- | --- | --- |
+| 隔离演示 | <http://127.0.0.1:8788> | 模拟数据，不加载真实账号和推送密钥 |
+| Windows 快捷方式 | <http://127.0.0.1:8787> | 项目根目录的 `.env.local`，默认账号库在当前 Windows 用户目录 |
+| 服务器 | 自己的 HTTPS 域名 | 服务器上的 `.env.server` 和 Docker 数据卷 |
+
+电脑和服务器**不会同步账号、通知设置或限频记录**。若两端都在监控同一台机器，可能收到两份提醒。已有本机旧版时，先看[升级与回退](#5-升级与回退)。
+
 ## 1. 准备环境
 
 安装支持 `--env-file` 的 Node.js（最低 20.6，推荐 22 或更高版本），将源码解压到长期保留的目录。打开包含 `package.json` 的文件夹，在此打开 PowerShell。无需管理员权限或 `npm install`。
+
+先验证 Node.js 和目录，后四项应均为 `True`，否则请检查是否多套了一层解压目录、遗漏隐藏文件或只下载了部分源码：
+
+```powershell
+node --version
+Test-Path -LiteralPath .env.example
+Test-Path -LiteralPath .\src\server.js
+Test-Path -LiteralPath .\scripts\start-local.mjs
+Test-Path -LiteralPath .\scripts\WindowsShortcut.cs
+```
 
 只想试用时，执行 `node src/server.js --demo`，打开 <http://127.0.0.1:8788>。演示不恢复真实账号，不发送通知。用 Ctrl+C 退出。**不要把日常配置中的 `GPU_PROVIDER=mock` 当成隔离演示**：普通启动会尝试恢复已保存的账号。
 
@@ -31,7 +49,12 @@ LOCAL_ADMIN_BYPASS=true
 
 本机免登录仅适合自己独占、可信的电脑。不要把这个端口映射到公网或通过隧道开放。快捷方式固定使用本机 8787 端口。
 
-如使用 Bark，在 `.env.local` 中设置 `NOTIFICATION_CHANNELS=bark`，在 `BARK_DEVICE_KEY=` 后填写自己的设备密钥。其他通知配置见 [部署指南](deployment.md)。不用的密钥留空。保存为 UTF-8 文本，确认文件没有额外的 `.txt` 后缀。环境文件含明文密钥，不要上传或截图分享。
+如使用 Bark，在 `.env.local` 中设置 `NOTIFICATION_CHANNELS=bark`，在 `BARK_DEVICE_KEY=` 后填写自己的设备密钥。其他通知配置见 [通知指南](notifications.md)。不用的密钥留空。保存为 UTF-8 文本，确认文件没有额外的 `.txt` 后缀。环境文件含明文密钥，不要上传或截图分享。
+
+两个可选设置，**默认不需要填写**：
+
+- `BARK_FALLBACK_PROXY`：仅当本机已有可信 HTTP 代理且 Bark 直连不稳定时填写，例如 `http://127.0.0.1:7890`，端口换成自己的。也支持 `http://[::1]:端口`，不接受用户名、密码、路径或远程代理。推荐用最新版 Node.js 24；不支持代理的版本在需要回退时会报错。仅在尚未提交推送的特定连接失败时尝试一次，不影响其他渠道或 AutoDL。
+- `GPU_SENTINEL_START_PAUSED=true`：适合升级、恢复账号后先核对设置。非演示启动时，在首次轮询前暂停实例监控及启动时已开启的市场监控；不是禁用所有网络请求。分别在「监控台」和「算力市场」点继续。保留该值会在每次启动时暂停；下次要自动监控就先把该行删掉或改为 `false`。
 
 ## 3. 启动与停止
 
@@ -57,7 +80,26 @@ node scripts/start-local.mjs
 
 用 `node scripts/stop-local.mjs --check-only` 可以只核对服务。确定要停止时，再执行 `node scripts/stop-local.mjs`。
 
-首次使用，在「账号管理」内按 [AutoDL 接入说明](providers.md) 验证账号并选择监控实例。返回「监控台」核对 GPU 型号和运行状态。若已配置通知，在「通知与安全」中点击「发送测试通知」。本机 Bark 提醒不会附带仅本机可访问的确认链接。
+## 4. 验证服务、账号与通知
+
+启动后，在 PowerShell 中检查后台进程。若只想启动而不弹出网页，用 `node scripts/start-local.mjs --no-browser`。
+
+```powershell
+Invoke-RestMethod -Uri http://127.0.0.1:8787/api/health
+node scripts/stop-local.mjs --check-only
+```
+
+1. 按上面的本机配置，第一条应显示 `ok=True`、`provider=managed`，第二条应报告已匹配的进程编号且不停止服务。健康检查不验证 AutoDL 登录和通知。
+2. 在「账号管理」按 [AutoDL 接入说明](providers.md) 验证账号。已有实例时勾选要监控的机器，点「开始监控所选实例」，到「监控台」核对型号、运行状态和检测时间。其他机器只展示。
+3. 如果只想找可租机器，点「仅绑定账号，去监控市场」；已有实例监控时直接进入「算力市场」，不用重新绑定。选地区与型号，点击「开启监控」。实例和市场可以分别暂停。市场提醒不会自动租用。
+4. 配置过推送后，到「通知与安全」点击「发送测试通知」，在手机上核对送达。测试不启动实例。仅本机访问时，Bark 的实例提醒不会附上手机打不开的本机确认链接。
+
+## 5. 升级与回退
+
+1. 先处理需要保留的开机确认。**停止服务或重启会使旧确认链接失效，并清空活动日志。** 在旧版目录用停止快捷方式或 `node scripts/stop-local.mjs`，再运行 `node scripts/stop-local.mjs --check-only`，应提示未运行。前台启动的服务请在原终端按 Ctrl+C。
+2. 保留旧版目录。将 `.env.local`、默认的 `%LOCALAPPDATA%\GPU-Sentinel\accounts.json`（若存在）及自定义密钥分别备份至受保护的位置；如改过 `ACCOUNT_STORE_PATH`，以实际路径为准。默认凭证受原 Windows 用户保护，复制账号文件到另一台电脑不等于迁移成功。
+3. 将新版本解压到**新的空目录**，只在尚无 `.env.local` 时复制自己的旧配置，逐项对照新模板。不要把示例覆盖到真实配置。先用 `node scripts/start-local.mjs --no-browser` 并按第 4 节验证。检查通过后，移走旧快捷方式再安装新版。
+4. 若升级失败，先停止新版，保留当前账号文件副本，用原 Windows 用户、旧版目录和原配置重新启动。两个版本默认共用一个账号库；只有确认数据受损且服务均已停止时，才用匹配的备份恢复原账号文件，注意恢复会丢失备份之后的改动。
 
 ## 常见问题
 

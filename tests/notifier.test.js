@@ -122,9 +122,10 @@ test('market notifications merge hosts per channel with no instance approvals or
     { machineId: 'a', name: 'A机', region: '西北B区', model: 'RTX 5090', idle: 3, price: 2.8 },
     { machineId: 'b', name: 'B机', region: '北京A区', model: 'RTX 4090', idle: 1, price: null }
   ];
-  const result = await notifier.sendMarketAvailability(hosts.map(host => ({
-    ...host, password: 'sensitive', approvalUrl: 'https://example.test/approve/fixture', raw: { secret: 'sensitive' }
-  })));
+  const result = await notifier.sendMarketAvailability(hosts.map((host, index) => ({
+    ...host, regionSign: index ? 'beijing-A' : 'west-B', rentalUrl: 'https://example.test/sensitive',
+    password: 'sensitive', approvalUrl: 'https://example.test/approve/fixture', raw: { secret: 'sensitive' }
+  })).reverse());
   assert.deepEqual(result, { attempted: 3, succeeded: 3, errors: [] });
   assert.equal(calls.length, 3);
   const bark = JSON.parse(calls.find(call => call.url.includes('api.day.app')).body);
@@ -133,9 +134,10 @@ test('market notifications merge hosts per channel with no instance approvals or
   assert.match(bark.title, /市场可租.*2 台主机.*单机最多空闲 3 卡/);
   assert.equal(serverChan.get('title'), bark.title);
   assert.equal(webhook.title, bark.title);
-  assert.equal(bark.url, 'https://www.autodl.com/market/list');
-  assert.ok(serverChan.get('desp').includes(bark.url));
+  assert.equal(bark.url, 'https://www.autodl.com/create/west-B/a/1/payg');
+  assert.ok(serverChan.get('desp').includes(`[打开首台主机的租用页](${bark.url})`));
   for (const text of [bark.body, serverChan.get('desp'), webhook.description]) {
+    assert.match(text, /^点击直达 A机 的租用页（默认 1 卡）\s+RTX 5090/);
     assert.match(text, /RTX 5090.*西北B区\s+空闲 3 卡.*A机.*¥2\.80\/卡时/);
     assert.match(text, /RTX 4090.*北京A区\s+空闲 1 卡.*B机/);
     assert.match(text, /市场可租/);
@@ -144,8 +146,34 @@ test('market notifications merge hosts per channel with no instance approvals or
   }
   assert.deepEqual(webhook, {
     event: 'market.available', title: bark.title, description: bark.body, marketUrl: bark.url,
-    totalMachines: 2, totalIdle: 4, machines: hosts
+    totalMachines: 2, totalIdle: 4, machines: [
+      { ...hosts[0], rentalUrl: bark.url },
+      { ...hosts[1], rentalUrl: 'https://www.autodl.com/create/beijing-A/b/1/payg' }
+    ]
   });
+});
+
+test('market opens the first linkable host and keeps the maximum within the preview limit', async () => {
+  const sent = [];
+  const notifier = new Notifier({ barkDeviceKey: 'fixture' }, async (_url, { body }) => {
+    sent.push(JSON.parse(body));
+    return response({ payload: { code: 200 } });
+  });
+  const hosts = Array.from({ length: 10 }, (_, index) => ({
+    machineId: String(index), name: `主机${index}`, region: `地区${index}`, model: 'RTX 5090', idle: 1, price: null
+  }));
+  hosts[0].idle = 8;
+  hosts[1].region = hosts[0].region;
+  hosts[1].regionSign = 'west-B';
+  await notifier.sendMarketAvailability(hosts);
+  assert.equal(sent[0].url, 'https://www.autodl.com/create/west-B/1/1/payg');
+  assert.match(sent[0].body, /^点击直达 主机1 .*\nRTX 5090 · 地区0\n空闲 1 卡 · 主机1\n空闲 8 卡 · 主机0/);
+  assert.equal(sent[0].body.match(/空闲 \d+ 卡/g).length, 8);
+  assert.match(sent[0].body, /另有 2 台主机/);
+
+  await notifier.sendMarketAvailability([{ ...hosts[1], regionSign: '../wrong', rentalUrl: 'https://example.test/sensitive' }]);
+  assert.equal(sent[1].url, 'https://www.autodl.com/market/list');
+  assert.doesNotMatch(sent[1].body, /直达|sensitive/);
 });
 
 test('market preview bounds large groups, retains another region and respects the channel selection', async () => {
@@ -166,6 +194,7 @@ test('market preview bounds large groups, retains another region and respects th
   assert.equal((await notifier.sendMarketAvailability([])).attempted, 0);
   assert.equal((await notifier.sendMarketAvailability(hosts)).succeeded, 1);
   assert.equal(sent.length, 1);
+  assert.equal(sent[0].url, 'https://www.autodl.com/market/list');
   assert.match(sent[0].title, /51 台主机.*单机最多空闲 8 卡/);
   assert.match(sent[0].body, /空闲 8 卡.*A机/);
   assert.match(sent[0].body, /西北B区\s+空闲 2 卡.*B机/);

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AutoDLStandardProvider } from '../src/providers.js';
+import { rentalUrl } from '../src/market.js';
 
 const typesPath = '/api/v1/machine/gpu_type';
 const regionsPath = '/api/v1/region/list';
@@ -90,14 +91,31 @@ for (const accountType of ['main', 'sub']) {
     assert.deepEqual(result, {
       counts: [{ model: 'RTX 5090', idle: 9, total: 16 }],
       machines: [
-        { machineId: 'first', name: '甲', model: 'RTX 5090', region: '西北区', idle: 2, price: 2.78 },
-        { machineId: 'second', name: '乙', model: 'RTX 5090', region: '西北区', idle: 3, price: null }
+        { machineId: 'first', name: '甲', model: 'RTX 5090', region: '西北区', idle: 2, price: 2.78,
+          regionSign: 'west-A', rentalUrl: 'https://www.autodl.com/create/west-A/first/1/payg' },
+        { machineId: 'second', name: '乙', model: 'RTX 5090', region: '西北区', idle: 3, price: null,
+          regionSign: 'west-B', rentalUrl: 'https://www.autodl.com/create/west-B/second/1/payg' }
       ]
     });
     await assert.rejects(provider.startInstance('first'), /允许列表/);
     assert.equal(calls.length, 4);
   });
 }
+
+test('rental links require unambiguous region and machine ids and ignore upstream URLs', async () => {
+  const machine = { machineId: 'host_42', regionSign: 'west-B', idle: 8 };
+  assert.equal(rentalUrl(machine), 'https://www.autodl.com/create/west-B/host_42/1/payg');
+  for (const part of [null, undefined, '', '..', '../host', 'a?b', 'a#b', 'a%2fb', 'a/b', '西北区']) {
+    assert.equal(rentalUrl({ ...machine, machineId: part }), '');
+    assert.equal(rentalUrl({ ...machine, regionSign: part }), '');
+  }
+  const { scan } = fixture({
+    summary: [stock('RTX 5090', 3)],
+    pages: [{ list: [host('missing', { region_sign: undefined, rentalUrl: 'https://other.example/' })] }]
+  });
+  const { machines } = await scan();
+  assert.equal(machines[0].rentalUrl, '');
+});
 
 test('zero selected stock skips host requests even when other models are available', async () => {
   const { calls, scan } = fixture({ summary: [stock('RTX 5090', 0), stock('H800', 5)] });

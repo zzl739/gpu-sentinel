@@ -96,7 +96,7 @@ function renderTargets({ targets, unmonitoredInstances = [], lastCheckedAt, paus
   const rows = [...targets, ...unmonitoredInstances];
   const running = rows.filter(item => item.instanceStatus === 'running').length;
   $('#targetCount').textContent = `(${rows.length})`;
-  $('#targetSummary').textContent = `运行中 ${running} · 已选监控 ${targets.length}`;
+  $('#targetSummary').textContent = paused ? '实例监控已暂停 · 上次检测结果' : `运行中 ${running} · 已选监控 ${targets.length}`;
   const focusedId = document.activeElement?.dataset.target;
   $('#targetsBody').innerHTML = rows.map((target, index) => {
     const monitored = index < targets.length;
@@ -169,12 +169,15 @@ function render(dashboard) {
   $('#availableCount').textContent = available;
   $('.env').textContent = ({ mock: '模拟数据', managed: '账号托管', http: 'HTTP', 'autodl-pro': 'AutoDL Pro', 'autodl-standard': 'AutoDL' })[dashboard.providerType] || '监控服务';
   $('#lastChecked').textContent = dashboard.lastCheckedAt ? `${new Date(dashboard.lastCheckedAt).toLocaleDateString('zh-CN')} ${fmtTime(dashboard.lastCheckedAt)}` : '等待首次检测';
-  $('#monitorStatus').textContent = dashboard.paused ? '监控已暂停' : '监控中';
-  $('#monitorStatus').className = dashboard.paused ? 'paused' : 'ok';
-  $('#pauseButton').disabled = false;
-  $('#pauseButton span').textContent = dashboard.paused ? '继续监控' : '暂停监控';
+  const instancesOn = !dashboard.paused && dashboard.accountSession?.selectedCount !== 0;
+  const marketOn = dashboard.market?.settings.enabled && !dashboard.market.paused;
+  $('#monitorStatus').textContent = instancesOn ? (marketOn ? '实例和市场监控中' : '实例监控中')
+    : marketOn ? '市场监控中' : dashboard.paused || dashboard.market?.paused ? '监控已暂停' : '未监控';
+  $('#monitorStatus').className = instancesOn || marketOn ? 'ok' : 'paused';
+  $('#pauseButton').disabled = Boolean($('.toolbar [aria-busy="true"]'));
+  $('#pauseButton span').textContent = dashboard.paused ? '继续实例监控' : '暂停实例监控';
   $('#pauseButton path').setAttribute('d', dashboard.paused ? 'M7 5v14l11-7z' : 'M8 5v14M16 5v14');
-  $('#refreshButton span').textContent = dashboard.paused ? '刷新状态' : '立即检测';
+  $('#refreshButton span').textContent = dashboard.paused ? '刷新状态' : '检测实例';
   const accountState = $('#accountState');
   if (accountState) accountState.textContent = dashboard.accountSession
     ? `${accountTypeLabel(dashboard.accountSession.accountType)} · ${dashboard.accountSession.selectedCount} 个实例`
@@ -246,7 +249,9 @@ $('#refreshButton').addEventListener('click', (event) => monitorAction(event.cur
 }));
 $('#pauseButton').addEventListener('click', (event) => monitorAction(event.currentTarget, async () => {
   if (!state.dashboard) return;
-  render(await api('/api/monitor/pause', { method: 'POST', body: JSON.stringify({ paused: !state.dashboard.paused }) }));
+  const next = await api('/api/monitor/pause', { method: 'POST', body: JSON.stringify({ paused: !state.dashboard.paused }) });
+  render(next);
+  toast(next.paused ? '实例监控已暂停' : '实例监控已继续');
 }));
 function showConfirmation() {
   const panel = state.activeApproval ? $('#approvalCard') : $('#approvalLinkNotice');

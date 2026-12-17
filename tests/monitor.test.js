@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Monitor } from '../src/monitor.js';
+import { AutoDLStandardProvider } from '../src/providers.js';
 
 function fixture(overrides = {}) {
   const provider = {
@@ -75,6 +76,55 @@ test('in-flight inventory from the old account is ignored after switching', asyn
   await oldCheck;
   assert.equal(monitor.snapshot().targets.length, 0);
   assert.equal(monitor.snapshot().approvals.length, 0);
+});
+
+test('quick instance pause/resume ignores stale results and reuses a valid confirmation', async () => {
+  const { monitor, provider, sent } = fixture();
+  const first = await monitor.check();
+  const calls = [];
+  provider.listAvailability = signal => new Promise(resolve => { calls.push({ signal, resolve }); });
+  const oldCheck = monitor.check();
+  assert.deepEqual(monitor.setPaused(true).approvals, first.approvals);
+  assert.equal(calls[0].signal.aborted, true);
+  await monitor.check();
+  assert.equal(calls.length, 1);
+  monitor.setPaused(false);
+  assert.equal(calls.length, 2);
+  const resumed = monitor.check();
+  calls[0].resolve([{ ...provider.targets[0], id: 'stale' }]);
+  await oldCheck;
+  assert.deepEqual(monitor.snapshot().approvals, first.approvals);
+  calls[1].resolve(provider.targets);
+  assert.deepEqual((await resumed).approvals, first.approvals);
+  assert.equal(sent.length, 1);
+});
+
+test('pausing the standard provider aborts instance HTTP reads including capacity requests', async () => {
+  const requests = [];
+  let inventoryStarted;
+  const inventory = new Promise(resolve => { inventoryStarted = resolve; });
+  const provider = new AutoDLStandardProvider({
+    authorization: 'fixture', instanceUuids: ['mine'],
+    fetchImpl: async (url, { signal }) => {
+      requests.push(signal);
+      if (url.endsWith('/instance')) {
+        const list = [{ uuid: 'mine', status: 'stopped', machine_id: 'host', region_sign: 'west-B' }];
+        return { ok: true, json: async () => ({ code: 'Success', data: { list } }) };
+      }
+      assert.ok(url.endsWith('/machine/list'));
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        inventoryStarted();
+      });
+    }
+  });
+  const { monitor, sent } = fixture({ provider });
+  const pending = monitor.check();
+  await inventory;
+  monitor.setPaused(true);
+  assert.deepEqual(requests.map(signal => signal.aborted), [true, true]);
+  await pending;
+  assert.equal(sent.length, 0);
 });
 
 test('switching accounts during a confirmation cannot start either account using a stale link', async () => {

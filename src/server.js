@@ -273,6 +273,17 @@ const server = http.createServer(async (req, res) => {
       if (provider !== monitor.provider) return send(res, 409, { error: '账号已切换，请刷新' });
       return send(res, 200, catalog);
     }
+    if (url.pathname === '/api/market/pause' && req.method === 'POST') {
+      if (!configurationAuthorized(req, res)) return;
+      const body = await readJson(req);
+      if (typeof body?.paused !== 'boolean' || (body.accountId !== null && typeof body.accountId !== 'string')) {
+        return send(res, 400, { error: '请指定当前账号和是否暂停市场监控' });
+      }
+      if (body.accountId !== (monitor.accountSession?.id ?? null)) {
+        return send(res, 409, { error: '当前账号已切换，请刷新后重试' });
+      }
+      return send(res, 200, monitor.setMarketPaused(body.paused));
+    }
     if (url.pathname === '/api/market/settings' && req.method === 'POST') {
       if (!configurationAuthorized(req, res)) return;
       const body = await readJson(req);
@@ -298,7 +309,8 @@ const server = http.createServer(async (req, res) => {
       }
       if (!demo) accountStore.saveMarketSettings(accountId, settings);
       monitor.resetMarket(settings);
-      monitor.event('system', settings.enabled ? '算力市场监控已启用：' + (settings.all ? '全部 GPU' : settings.models.join('、')) : '算力市场监控已关闭');
+      const action = monitor.market.paused ? '算力市场筛选已保存，仍暂停：' : '算力市场监控已启用：';
+      monitor.event('system', settings.enabled ? action + (settings.all ? '全部 GPU' : settings.models.join('、')) : '算力市场监控已关闭');
       monitor.checkMarket();
       return send(res, 200, monitor.snapshot());
     }
@@ -312,12 +324,12 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === '/api/monitor/check' && req.method === 'POST') {
       if (!configurationAuthorized(req, res)) return;
-      monitor.checkMarket();
       return send(res, 200, await monitor.check());
     }
     if (url.pathname === '/api/monitor/pause' && req.method === 'POST') {
       if (!configurationAuthorized(req, res)) return;
       const body = await readJson(req);
+      if (typeof body?.paused !== 'boolean') return send(res, 400, { error: '请选择是否暂停实例监控' });
       return send(res, 200, monitor.setPaused(body.paused));
     }
     const decisionMatch = url.pathname.match(/^\/api\/approvals\/([^/]+)\/decision$/);
@@ -351,6 +363,11 @@ server.listen(config.port, config.host, () => {
     else monitor.resetMarket(environmentMarketSettings());
   } catch (error) {
     monitor.event('error', `恢复本地账号失败：${error.message}`);
+  }
+  // Maintenance restarts can preserve a quiet session before the very first tick.
+  if (!demo && process.env.GPU_SENTINEL_START_PAUSED === 'true') {
+    monitor.setPaused(true);
+    if (monitor.market.supported && monitor.market.settings.enabled) monitor.setMarketPaused(true);
   }
   monitor.start();
 });

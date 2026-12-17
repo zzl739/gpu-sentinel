@@ -199,9 +199,12 @@ tbody tr:last-child td { border-bottom: none }
 .market-heading { margin-bottom: 16px }
 .market-heading p { margin-top: 4px }
 .market-heading a { display: inline-flex; align-items: center; min-height: 44px; flex: none }
-.market-overview { padding: 14px 16px; text-decoration: none }
+.market-overview { padding: 10px 16px; flex-wrap: wrap }
+.market-overview a { display: flex; align-items: center; gap: 12px; min-height: 44px; text-decoration: none }
+.market-overview a:hover span { text-decoration: underline }
 .market-overview strong { color: var(--text) }
-.market-overview:hover { border-color: var(--blue) }
+.market-actions { display: flex; gap: 8px }
+#marketState.paused { color: var(--amber) }
 #marketState.ok { color: var(--green) }
 #marketState.error { color: var(--danger) }
 #marketEditor { padding: 16px 16px 0 }
@@ -213,9 +216,12 @@ tbody tr:last-child td { border-bottom: none }
   display: flex; align-items: center; gap: 8px; cursor: pointer; min-height: 44px;
   padding: 8px 12px; border-radius: 6px; font-size: 14px; color: var(--text);
 }
-#marketChoices label { border: 1px solid var(--line); background: var(--bg); transition: border-color .15s, background-color .15s }
-#marketChoices label:has(:checked) { border-color: #497eb3; background: #122d47 }
-#marketChoices label:hover { border-color: var(--blue) }
+.market-choice { display: flex; align-items: stretch; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); transition: border-color .15s, background-color .15s }
+.market-choice:has(:checked) { border-color: #497eb3; background: #122d47 }
+.market-choice:hover { border-color: var(--blue) }
+.market-choice label { flex: 1; min-width: 0 }
+.market-choice a { display: flex; align-items: center; justify-content: center; min-height: 44px; white-space: nowrap; padding: 0 10px; color: var(--green); font-size: 13px; text-decoration: none; border-left: 1px solid #34566f }
+.market-choice a:hover,.market-choice a:focus-visible { background: #153c41; text-decoration: underline }
 #marketChoices small { margin-left: auto; white-space: nowrap }
 #marketEditor input[type=checkbox] { padding: 0; margin: 0; width: 16px; height: 16px; flex: none; accent-color: var(--blue); cursor: pointer }
 .market-edit-actions { margin-top: 16px }
@@ -228,6 +234,11 @@ tbody tr:last-child td { border-bottom: none }
 .market-row { display: grid; grid-template-columns: 1.25fr 1.5fr 1fr .7fr; align-items: center; padding: 12px 16px; gap: 8px }
 .market-row + .market-row { border-top: 1px solid var(--soft-line) }
 .market-row strong:last-child { text-align: right }
+a.market-row { grid-template-columns: 1.25fr 1.5fr 1fr .7fr auto; color: inherit; text-decoration: none; min-height: 52px }
+a.market-row:hover,a.market-row:focus-visible { background: var(--control) }
+a.market-row:focus-visible,.market-choice a:focus-visible { outline-offset: -2px }
+.rent-action { font-weight: 600; color: var(--blue); white-space: nowrap }
+a.market-row:hover .rent-action { text-decoration: underline }
 #bindMarketOnly { margin-top: 8px }
 
 @media (max-width: 1100px) {
@@ -260,6 +271,9 @@ tbody tr:last-child td { border-bottom: none }
   .summary h1 { font-size: 20px }
   .summary strong { font-size: 26px }
   .toolbar button,.actions button { padding: 8px }
+  .toolbar button { flex: 1 }
+  .market-overview { padding: 8px 12px; gap: 8px }
+  .market-overview a { gap: 8px; flex-wrap: wrap }
   .panel-title { padding: 8px 12px }
   .panel-title h2 { font-size: 15px }
   table,tbody { display: block }
@@ -297,9 +311,15 @@ tbody tr:last-child td { border-bottom: none }
   #marketChoices label { display: grid; grid-template-columns: auto minmax(0,1fr); padding: 8px; gap: 2px 6px; font-size: 13px }
   #marketChoices small { grid-column: 2; margin: 0 }
   #marketChoices small:empty { display: none }
+  .market-choice { flex-direction: column }
+  .market-choice a { border-left: none; border-top: 1px solid #34566f }
   .market-row { grid-template-columns: minmax(0,1fr) auto; padding: 12px; gap: 4px; font-size: 13px }
   .market-row strong:last-child { grid-area: 1 / 2 }
   .market-row .price { text-align: right }
+  a.market-row { grid-template-columns: minmax(0,1fr) auto; gap: 4px 8px }
+  a.market-row strong.ok { grid-area: 1 / 2; text-align: right }
+  a.market-row .price { grid-area: 3 / 1; text-align: left }
+  .rent-action { grid-area: 2 / 2 / 4 / 3; text-align: right }
   .market-help { padding: 8px 12px 12px }
 }
 @media (max-width: 460px) {
@@ -307,6 +327,8 @@ tbody tr:last-child td { border-bottom: none }
   .brand-mark { display: none }
   #adminLogout { padding: 4px; background: transparent; border: none }
   .panel-title { gap: 6px; flex-wrap: wrap }
+  .market-actions:has([data-market-pause]:not([hidden])) { width: 100% }
+  .market-actions button { flex: 1 }
   .setting-row { padding: 12px }
   .account-form-heading { flex-wrap: wrap }
 }

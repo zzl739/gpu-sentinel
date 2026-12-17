@@ -58,28 +58,38 @@ export class Monitor {
       this.inFlight.notify ||= notify;
       return this.inFlight.promise;
     }
-    const run = { provider: this.provider, notify };
-    run.promise = this.runCheck(run).finally(() => {
+    const run = { provider: this.provider, notify, controller: new AbortController() };
+    run.promise = this.runCheck(run).catch(error => {
+      if (run.controller.signal.aborted) return this.snapshot();
+      throw error;
+    }).finally(() => {
       if (this.inFlight === run) this.inFlight = null;
     });
     this.inFlight = run;
     return run.promise;
   }
 
+  cancelInstances() {
+    this.inFlight?.controller.abort();
+    this.inFlight = null;
+  }
+
+  pollInstances() {
+    if (this.paused || this.inFlight) return;
+    this.check().catch(error => this.event('error', `实例检测失败：${error.message}`));
+  }
+
   async runCheck(run) {
     const { provider } = run;
+    const { signal } = run.controller;
     let targets, unmonitoredInstances = [];
-    try {
-      if (provider.listDashboard) {
-        ({ targets, unmonitoredInstances } = await provider.listDashboard());
-      } else {
-        targets = await provider.listAvailability();
-      }
-    } catch (error) {
-      if (provider !== this.provider) return this.snapshot();
-      throw error;
+    if (provider.listDashboard) {
+      ({ targets, unmonitoredInstances } = await provider.listDashboard(signal));
+    } else {
+      targets = await provider.listAvailability(signal);
     }
-    if (provider !== this.provider || this.paused) return this.snapshot();
+    // A fast resume can clear paused before a cancelled provider request settles.
+    if (signal.aborted) return this.snapshot();
     this.unmonitoredInstances = unmonitoredInstances;
     this.targets = targets.map((target) => {
       const cooldownUntil = this.actionCooldowns.get(target.id) || 0;
@@ -101,8 +111,8 @@ export class Monitor {
     if (run.notify && items.length) {
       const due = this.reserveNotifications(items, ({ target }) => notificationKey(target, this.providerType));
       if (due.length) {
-        const result = await this.notifier.sendAvailabilities(due);
-        if (provider !== this.provider) return this.snapshot();
+        const result = await this.notifier.sendAvailabilities(due, signal);
+        if (signal.aborted) return this.snapshot();
         if (result.succeeded > 0) this.event('notification', `已发送可用通知（${due.length} 个实例）`);
         else if (result.attempted > 0) this.event('error', `通知发送失败：${result.errors.join('；')}`);
       }
@@ -132,10 +142,11 @@ export class Monitor {
     return due;
   }
 
-  resetMarket(settings = {}) {
+  resetMarket(settings = {}, paused = this.market?.paused) {
     this.cancelMarket();
     this.market = {
       supported: Boolean(this.provider.market),
+      paused: Boolean(settings.enabled && paused),
       settings: { enabled: false, all: false, models: [], region: '', ...settings },
       checkedAt: null, error: '', counts: [], machines: []
     };
@@ -146,9 +157,20 @@ export class Monitor {
     this.marketRun = null;
   }
 
+  setMarketPaused(paused) {
+    if (!this.market.supported || !this.market.settings.enabled) {
+      throw Object.assign(new Error('请先开启市场监控'), { statusCode: 409 });
+    }
+    if (this.market.paused === paused) return this.snapshot();
+    this.resetMarket(this.market.settings, paused);
+    this.event('system', paused ? '市场监控已暂停' : '市场监控已继续');
+    if (!paused) this.checkMarket();
+    return this.snapshot();
+  }
+
   // Independent from instance checks: slow market pages never delay an approval.
   checkMarket() {
-    if (this.paused || !this.market.supported || !this.market.settings.enabled) return;
+    if (this.market.paused || !this.market.supported || !this.market.settings.enabled) return;
     if (this.marketRun) return this.marketRun.promise;
     const run = { controller: new AbortController() };
     this.marketRun = run;
@@ -167,7 +189,7 @@ export class Monitor {
       // A rental alert must never suppress an existing instance's power-on link.
       const due = this.reserveNotifications(machines, row => JSON.stringify(['market', row.machineId]));
       if (!due.length) return;
-      const result = await this.notifier.sendMarketAvailability(due);
+      const result = await this.notifier.sendMarketAvailability(due, signal);
       if (signal.aborted) return;
       if (result.succeeded > 0) this.event('notification', `已发送市场空卡通知（${due.length} 台机器）`);
       else if (result.attempted > 0) this.event('error', `市场通知失败：${result.errors.join('；')}`);
@@ -225,10 +247,11 @@ export class Monitor {
   }
 
   setPaused(paused) {
+    if (this.paused === paused) return this.snapshot();
     this.paused = Boolean(paused);
-    if (this.paused) this.cancelMarket();
-    else this.checkMarket();
-    this.event('system', this.paused ? '监控已暂停' : '监控已继续');
+    this.event('system', this.paused ? '实例监控已暂停' : '实例监控已继续');
+    if (this.paused) this.cancelInstances();
+    else this.pollInstances();
     return this.snapshot();
   }
 
@@ -241,10 +264,12 @@ export class Monitor {
   }
 
   setProvider(provider, accountSession = null, marketSettings) {
+    const sameAccount = accountSession?.id && this.accountSession?.id === accountSession.id;
+    this.cancelInstances();
     this.provider = provider;
     this.providerType = provider.kind || 'unknown';
     this.accountSession = accountSession;
-    this.resetMarket(marketSettings);
+    this.resetMarket(marketSettings, Boolean(sameAccount && this.market.paused));
     this.targets = [];
     this.unmonitoredInstances = [];
     this.approvals.clear();
@@ -265,13 +290,16 @@ export class Monitor {
   start() {
     const tick = () => {
       this.checkMarket();
-      if (this.inFlight?.provider === this.provider) return;
-      this.check().catch((error) => this.event('error', `检测失败：${error.message}`));
+      this.pollInstances();
     };
     tick();
     this.timer = setInterval(tick, this.pollIntervalMs);
     this.timer.unref?.();
   }
 
-  stop() { this.cancelMarket(); if (this.timer) clearInterval(this.timer); }
+  stop() {
+    this.cancelInstances();
+    this.cancelMarket();
+    if (this.timer) clearInterval(this.timer);
+  }
 }

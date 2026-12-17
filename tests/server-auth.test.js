@@ -39,11 +39,32 @@ test('isolated demo does not load a saved account, send notifications or bind re
     const catalog = await (await fetch(base + '/api/market/catalog')).json();
     assert.ok(catalog.models.includes('RTX 5090'));
     const settings = JSON.stringify({ accountId: null, enabled: true, all: false, models: ['RTX 5090'] });
+    const pauseMarket = '/api/market/pause';
+    const pause = JSON.stringify({ accountId: null, paused: true });
+    assert.equal((await post(pauseMarket, pause, { origin: 'https://other.example' })).status, 403);
+    assert.equal((await post(pauseMarket, pause)).status, 409);
     assert.equal((await post('/api/market/settings', settings, { origin: 'https://other.example' })).status, 403);
     assert.equal((await post('/api/market/settings', settings)).status, 200);
     const after = await (await fetch(base + '/api/dashboard')).json();
     assert.deepEqual(after.market.machines.map(m => m.model), ['RTX 5090']);
+    assert.equal(after.market.machines[0].rentalUrl, undefined);
     assert.deepEqual(after.approvals, dashboard.approvals);
+    assert.equal((await post(pauseMarket, '{"paused":true}')).status, 400);
+    assert.equal((await post(pauseMarket, '{"accountId":null,"paused":"false"}')).status, 400);
+    const pausedMarket = await (await post(pauseMarket, pause)).json();
+    assert.equal(pausedMarket.market.paused, true);
+    assert.equal(pausedMarket.paused, false);
+    assert.deepEqual(pausedMarket.market.settings, after.market.settings);
+    const bothPaused = await (await post('/api/monitor/pause', '{"paused":true}')).json();
+    assert.equal(bothPaused.market.paused, true);
+    assert.equal(bothPaused.paused, true);
+    assert.deepEqual(bothPaused.approvals, dashboard.approvals);
+    const resumedMarket = await (await post(pauseMarket, '{"accountId":null,"paused":false}')).json();
+    assert.equal(resumedMarket.market.paused, false);
+    assert.equal(resumedMarket.paused, true);
+    assert.equal(resumedMarket.market.checking, true);
+    assert.equal((await post('/api/monitor/pause', '{"paused":false}')).status, 200);
+    assert.equal((await post('/api/monitor/pause', '{"paused":"true"}')).status, 400);
     assert.equal((await post('/api/monitor/pause', '{}', { origin: 'https://other.example' })).status, 403);
     const invalid = await post('/api/monitor/pause', 'fixture-private-value');
     assert.equal(invalid.status, 400);
@@ -101,7 +122,7 @@ test('remote account management requires HTTPS and accepts an HttpOnly admin ses
     assert.equal(wrongKey.status, 401);
     const dashboardWithoutLogin = await fetch(`${baseUrl}/api/dashboard`, { headers: { ...remoteHeaders, 'x-forwarded-proto': 'https' } });
     assert.equal(dashboardWithoutLogin.status, 401);
-    for (const [path, method] of [['catalog', 'GET'], ['settings', 'POST']]) {
+    for (const [path, method] of [['catalog', 'GET'], ['settings', 'POST'], ['pause', 'POST']]) {
       const denied = await fetch(baseUrl + '/api/market/' + path, { method, headers: { ...remoteHeaders, 'x-forwarded-proto': 'https' } });
       assert.equal(denied.status, 401);
     }
@@ -136,6 +157,11 @@ test('remote account management requires HTTPS and accepts an HttpOnly admin ses
       headers: { ...remoteHeaders, 'x-forwarded-proto': 'https', cookie }
     });
     assert.equal(dashboardAuthorized.status, 200);
+    const unsupported = await fetch(baseUrl + '/api/market/pause', {
+      method: 'POST', headers: { ...remoteHeaders, 'x-forwarded-proto': 'https', cookie },
+      body: JSON.stringify({ accountId: null, paused: true })
+    });
+    assert.equal(unsupported.status, 409);
   } finally {
     child.kill();
     if (child.exitCode === null) await new Promise((resolve) => { child.once('exit', resolve); setTimeout(resolve, 1000); });
@@ -146,7 +172,9 @@ test('remote account management requires HTTPS and accepts an HttpOnly admin ses
 test('binds and switches personal and sub-accounts with isolated routes and approvals', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-sentinel-two-accounts-'));
   const upstreamCalls = [];
+  let marketScans = 0;
   const upstream = createServer((req, res) => {
+    if (req.url === '/api/v1/machine/region/gpu_type') marketScans++;
     const market = {
       '/api/v1/machine/gpu_type': [{ gpu_name: 'RTX 5090' }],
       '/api/v1/region/list': [{ region_name: '西北区', region_sign: 'west-B' }],
@@ -161,7 +189,7 @@ test('binds and switches personal and sub-accounts with isolated routes and appr
     const list = {
       '/api/v1/instance': [{ uuid: 'personal-1', status: 'shutdown', machine_id: 'main-machine', region_sign: 'west-B' }, { uuid: 'personal-2', status: 'running' }],
       '/api/v1/sub_user/instance': [{ uuid: 'sub-1', status: 'running' }],
-      '/api/v1/user/machine/list': [{ machine_id: 'main-machine', gpu_idle_num: 1, gpu_name: 'RTX 5090', region_name: '西北区', gpu_order_num: 1 }]
+      '/api/v1/user/machine/list': [{ machine_id: 'main-machine', region_sign: 'west-B', gpu_idle_num: 1, gpu_name: 'RTX 5090', region_name: '西北区', gpu_order_num: 1 }]
     }[req.url];
     res.writeHead(list ? 200 : 404, { 'content-type': 'application/json' });
     res.end(JSON.stringify(list ? { code: 'Success', data: { list } } : { code: 'UnexpectedEndpoint' }));
@@ -237,15 +265,33 @@ test('binds and switches personal and sub-accounts with isolated routes and appr
       await new Promise(resolve => setTimeout(resolve, 20));
     }
     assert.equal(dashboard.market.machines.length, 1);
+    assert.equal(dashboard.market.machines[0].rentalUrl, 'https://www.autodl.com/create/west-B/main-machine/1/payg');
     assert.deepEqual(dashboard.approvals, mainDashboard.approvals);
+    const before = marketScans;
+    const manual = await api('/api/monitor/check', {});
+    assert.equal(manual.market.checking, false);
+    assert.equal(marketScans, before);
+    const pause = '/api/market/pause';
+    await api(pause, { accountId: subId, paused: true }, 409);
+    const paused = await api(pause, { accountId: prefs.accountId, paused: true });
+    assert.equal(paused.market.paused, true);
+    assert.deepEqual(paused.approvals, mainDashboard.approvals);
+    const edited = await api(marketPath, { ...prefs, region: '' });
+    assert.equal(edited.market.paused, true);
+    assert.equal(edited.market.checking, false);
+    assert.equal(edited.market.settings.region, '');
+    await api(marketPath, prefs);
     const activeSub = await api(`/api/autodl/accounts/${subId}`, {});
     assert.equal(activeSub.accountSession.accountType, 'sub');
     assert.equal(activeSub.market.settings.enabled, false);
+    assert.equal(activeSub.market.paused, false);
+    await api(pause, { accountId: prefs.accountId, paused: false }, 409);
     assert.deepEqual(activeSub.market.machines, []);
     await api(marketPath, prefs, 409);
     assert.deepEqual(activeSub.unmonitoredInstances, []);
     await api(`/api/approvals/${mainDashboard.approvals[0].token}/decision`, { decision: 'approve' }, 404);
     const restored = await api('/api/autodl/accounts/' + prefs.accountId, {});
+    assert.equal(restored.market.paused, false);
     assert.deepEqual(restored.market.settings, { enabled: true, all: false, models: ['RTX 5090'], region: '西北区' });
     const off = await api(marketPath, { enabled: false, accountId: prefs.accountId });
     assert.equal(off.market.settings.enabled, false);

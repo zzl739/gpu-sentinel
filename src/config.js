@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { localBarkProxy } from './bark-transport.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -79,6 +80,7 @@ export function loadConfig(env = process.env) {
     serverChanSendKey: (env.SERVERCHAN_SENDKEY || '').trim(),
     barkDeviceKey: (env.BARK_DEVICE_KEY || '').trim(),
     barkBaseUrl: (env.BARK_BASE_URL || 'https://api.day.app').trim(),
+    barkFallbackProxy: localBarkProxy(env.BARK_FALLBACK_PROXY?.trim()),
     notificationChannels,
     provider: env.GPU_PROVIDER || 'mock',
     providerBaseUrl: env.GPU_PROVIDER_BASE_URL || '',

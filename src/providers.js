@@ -218,14 +218,15 @@ export class AutoDLStandardProvider {
     return data;
   }
 
-  async listAccountInstances() {
+  async listAccountInstances(signal) {
     const instances = new Map();
     const pageSize = 100;
     for (let page = 1; page <= 100; page++) {
+      signal?.throwIfAborted();
       const { data } = await this.request(this.instanceListPath, {
         date_from: '', date_to: '', page_index: page, page_size: pageSize, status: [], charge_type: [],
         ...(this.accountType === 'main' ? { sub_name: '', unbind_sub_user: false } : {})
-      });
+      }, signal);
       const rows = Array.isArray(data?.list) ? data.list : [];
       const previousSize = instances.size;
       for (const instance of rows) {
@@ -270,22 +271,23 @@ export class AutoDLStandardProvider {
     };
   }
 
-  async machineHasCapacity(details) {
+  async machineHasCapacity(details, signal) {
     if (!details.machineId || !details.regionSigns.length) {
       return { available: false, reason: '缺少机器或地区信息，请配置覆盖项' };
     }
     const response = await this.request(this.machineListPath, machineQuery(
       details.regionSigns, details.gpuType ? [details.gpuType] : [], details.gpuAmount
-    ));
+    ), signal);
     const machines = Array.isArray(response.data?.list) ? response.data.list : [];
     const ownMachine = machines.find((machine) => machine.machine_id === details.machineId);
     const idle = Number(ownMachine?.gpu_idle_num || 0);
     return { available: idle >= details.gpuAmount, idle, found: Boolean(ownMachine) };
   }
 
-  async listDashboard() {
+  async listDashboard(signal) {
     const targets = [], unmonitoredInstances = [];
-    for (const instance of await this.listAccountInstances()) {
+    for (const instance of await this.listAccountInstances(signal)) {
+      signal?.throwIfAborted();
       const status = String(instance.status || 'unknown').toLowerCase();
       const details = this.details(instance);
       const price = details.price >= 100 ? details.price / 1000 : details.price;
@@ -304,7 +306,7 @@ export class AutoDLStandardProvider {
         continue;
       }
       const isStopped = status === 'stopped' || status === 'shutdown';
-      const availability = isStopped ? await this.machineHasCapacity(details) : { available: false };
+      const availability = isStopped ? await this.machineHasCapacity(details, signal) : { available: false };
       targets.push({
         ...info,
         available: isStopped && availability.available,

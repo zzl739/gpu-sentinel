@@ -2,6 +2,14 @@
 const isGpu = name => typeof name === 'string' && name.trim() && !/^cpu(?:\b|_)/i.test(name.trim());
 const unique = items => [...new Set(items)];
 
+// AutoDL's "1 卡可租" link uses region_sign (not the displayed region name).
+// The idle count is inventory, never the number the user intends to rent.
+const routePart = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+export function rentalUrl({ regionSign, machineId }) {
+  if (!routePart(regionSign) || !routePart(machineId)) return '';
+  return `https://www.autodl.com/create/${regionSign}/${machineId}/1/payg`;
+}
+
 export function machineQuery(regionSigns, models, amount = 1, page = 1, size = 100) {
   return {
     charge_type: 'payg', chip_corp: [], cpu_arch: [], date_from: '', date_range: '', date_to: '',
@@ -26,8 +34,10 @@ function marketMachine(row, selected, signs) {
       (Number(row.max_instance_num) > 0 && Number(row.binding_instance_num) >= Number(row.max_instance_num)) ||
       row.payg === false || row.payg === 0) return;
   const price = Number(row.payg_price);
+  const regionSign = row.region_sign || '';
   return {
-    machineId, model, idle, name: String(row.machine_alias || row.machine_name || machineId),
+    machineId, regionSign, rentalUrl: rentalUrl({ machineId, regionSign }),
+    model, idle, name: String(row.machine_alias || row.machine_name || machineId),
     region: String(row.region_name || row.region_sign || '未知地区'),
     price: Number.isFinite(price) && price > 0 ? price / 1000 : null
   };

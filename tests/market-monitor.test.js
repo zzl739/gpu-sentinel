@@ -140,16 +140,22 @@ test('overlapping market checks share one scan and never delay an existing insta
   assert.equal(monitor.snapshot().market.checking, false);
 });
 
-test('global pause cancels an ongoing market scan and does not notify stale stock on resume', async () => {
+test('market pause cancels an ongoing scan and does not notify stale stock on resume', async () => {
   const { monitor, provider, marketAlerts } = fixture();
   const calls = delayedScan(provider.market);
   monitor.resetMarket(settings);
   const previous = monitor.checkMarket();
-  monitor.setPaused(true);
+  const paused = monitor.setMarketPaused(true);
+  assert.equal(paused.paused, false);
+  assert.equal(paused.market.paused, true);
+  assert.deepEqual(paused.market.settings, settings);
   assert.equal(calls[0].signal.aborted, true);
   await monitor.checkMarket();
   assert.equal(calls.length, 1);
-  monitor.setPaused(false);
+  await monitor.check();
+  assert.equal(monitor.snapshot().approvals.length, 1);
+  monitor.setMarketPaused(false);
+  assert.equal(calls.length, 2);
   const current = monitor.checkMarket();
   calls[0].finish('old');
   await previous;
@@ -158,6 +164,75 @@ test('global pause cancels an ongoing market scan and does not notify stale stoc
   calls[1].finish('new');
   await current;
   assert.deepEqual(marketAlerts, [['new']]);
+});
+
+test('pausing or resuming instances never cancels, starts or blocks a market scan', async () => {
+  const { monitor, provider, marketAlerts, instanceAlerts } = fixture();
+  const calls = delayedScan(provider.market);
+  monitor.resetMarket(settings);
+  const pending = monitor.checkMarket();
+  const paused = monitor.setPaused(true);
+  assert.equal(paused.paused, true);
+  assert.equal(paused.market.paused, false);
+  assert.equal(calls[0].signal.aborted, false);
+  calls[0].finish('a');
+  await pending;
+  const second = monitor.checkMarket();
+  calls[1].finish('b');
+  await second;
+  assert.deepEqual(marketAlerts, [['a'], ['b']]);
+  assert.equal(instanceAlerts.length, 0);
+  monitor.setPaused(false);
+  await monitor.check();
+  assert.equal(instanceAlerts.length, 1);
+  assert.equal(calls.length, 2);
+});
+
+test('market pause survives same-account edits but not disabling or switching accounts', async () => {
+  const { monitor, provider, scans, marketAlerts } = fixture();
+  monitor.setProvider(provider, { id: 'first' }, settings);
+  await monitor.checkMarket();
+  monitor.setMarketPaused(true);
+  const updated = { ...settings, region: '' };
+  monitor.resetMarket(updated);
+  monitor.setProvider(provider, { id: 'first' }, updated);
+  assert.equal(monitor.snapshot().market.paused, true);
+  assert.deepEqual(monitor.snapshot().market.settings, updated);
+  await monitor.checkMarket();
+  assert.equal(scans.length, 1);
+  monitor.setMarketPaused(false);
+  await monitor.checkMarket();
+  assert.equal(scans.length, 2);
+  assert.deepEqual(marketAlerts, [['a']]); // pause did not clear the throttle
+  monitor.setMarketPaused(true);
+  monitor.resetMarket({ ...updated, enabled: false });
+  assert.equal(monitor.snapshot().market.paused, false);
+  assert.throws(() => monitor.setMarketPaused(false), { statusCode: 409 });
+  monitor.resetMarket(updated);
+  assert.equal(monitor.snapshot().market.paused, false);
+  monitor.setMarketPaused(true);
+  monitor.setProvider(provider, { id: 'second' }, settings);
+  assert.equal(monitor.snapshot().market.paused, false);
+});
+
+test('pauses cancel only the matching in-flight notification retries', async () => {
+  const { monitor, notifier } = fixture();
+  const delay = onStart => (_items, signal) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    onStart(signal);
+  });
+  const marketStarted = new Promise(resolve => { notifier.sendMarketAvailability = delay(resolve); });
+  const instanceStarted = new Promise(resolve => { notifier.sendAvailabilities = delay(resolve); });
+  monitor.resetMarket(settings);
+  const pending = Promise.all([monitor.checkMarket(), monitor.check()]);
+  const [marketSignal, instanceSignal] = await Promise.all([marketStarted, instanceStarted]);
+  monitor.setMarketPaused(true);
+  assert.equal(marketSignal.aborted, true);
+  assert.equal(instanceSignal.aborted, false);
+  monitor.setPaused(true);
+  assert.equal(instanceSignal.aborted, true);
+  await pending;
+  assert.equal(monitor.snapshot().events.some(event => event.type === 'error'), false);
 });
 
 test('disabling market alerts discards an in-flight result even if the provider ignores abort', async () => {

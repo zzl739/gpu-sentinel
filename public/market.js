@@ -1,10 +1,14 @@
+// Direct links come from the inventory provider, not from the editable model labels.
+const directLink = row => row.rentalUrl?.startsWith('https://www.autodl.com/create/') ? row.rentalUrl : '';
+
 export function marketPanel({ api, render, refresh, toast, fmtTime, escapeHtml }) {
   const $ = selector => document.querySelector(selector);
   const toggle = $('#marketToggle'), apply = $('#marketApply'), search = $('#marketSearch');
   const region = $('#marketRegion'), all = $('#marketAll'), choices = $('#marketChoices');
   const feedback = $('#marketFeedback'), retry = $('#marketRetry');
+  const pauseButtons = document.querySelectorAll('[data-market-pause]');
   let current, identity, catalog, loading, saved, saving = false;
-  let pendingRefresh;
+  let pendingRefresh, lastRows;
   const inputs = () => [...choices.querySelectorAll('input')];
   const checked = () => inputs().filter(input => input.checked).map(input => input.value);
 
@@ -16,13 +20,14 @@ export function marketPanel({ api, render, refresh, toast, fmtTime, escapeHtml }
     search.value = feedback.textContent = '';
     $('#marketEditor').hidden = $('#marketResults').hidden = retry.hidden = true;
     $('#marketList').replaceChildren();
+    lastRows = null;
     $('#marketAccount').textContent = '';
   }
 
   function filterChoices() {
     const value = search.value.trim().toLowerCase();
-    for (const input of inputs()) input.parentElement.hidden = !input.value.toLowerCase().includes(value);
-    $('#marketNoMatch').hidden = Boolean(choices.querySelector('label:not([hidden])'));
+    for (const input of inputs()) input.closest('.market-choice').hidden = !input.value.toLowerCase().includes(value);
+    $('#marketNoMatch').hidden = Boolean(choices.querySelector('.market-choice:not([hidden])'));
   }
 
   function editState() {
@@ -35,7 +40,7 @@ export function marketPanel({ api, render, refresh, toast, fmtTime, escapeHtml }
       (!every && (settings.models.length !== selected.length || selected.some(model => !settings.models.includes(model))));
     $('#marketSelection').textContent = selected.length ? '已选 ' + selected.length + ' / ' + catalog.models.length + ' 个型号' +
       (every ? ' · 含新增型号，不同机器会分别触发提醒' : '') + (dirty && settings.enabled ? ' · 尚未保存' : '') :
-      settings.enabled ? '请选择至少一种型号，或关闭监控。当前仍按原设置监控。' : '勾选一个或多个型号后，即可开启监控。';
+      settings.enabled ? '请选择至少一种型号，或关闭监控。' : '勾选一个或多个型号后，即可开启监控。';
     apply.hidden = !settings.enabled || !dirty;
     apply.disabled = !selected.length || saving;
     toggle.disabled = saving || (!settings.enabled && !selected.length);
@@ -47,9 +52,10 @@ export function marketPanel({ api, render, refresh, toast, fmtTime, escapeHtml }
     region.replaceChildren(new Option('全部地区', ''), ...catalog.regions.map(name => new Option(name, name)));
     region.value = settings.region;
     if (region.selectedIndex < 0) region.selectedIndex = 0;
-    choices.innerHTML = catalog.models.map(model => `<label>
-      <input type="checkbox" value="${escapeHtml(model)}" ${settings.all || settings.models.includes(model) ? 'checked' : ''}>
-      <span>${escapeHtml(model)}</span><small></small></label>`).join('');
+    choices.innerHTML = catalog.models.map(model => `<div class="market-choice">
+      <label><input type="checkbox" value="${escapeHtml(model)}" ${settings.all || settings.models.includes(model) ? 'checked' : ''}>
+      <span>${escapeHtml(model)}</span><small></small></label>
+      <a hidden target="_blank" rel="noopener noreferrer"></a></div>`).join('');
     $('#marketEditor').hidden = false;
     feedback.textContent = '';
     filterChoices();
@@ -72,39 +78,59 @@ export function marketPanel({ api, render, refresh, toast, fmtTime, escapeHtml }
   }
 
   function results(market) {
-    const { checkedAt, machines, settings, checking, error } = market;
+    const { checkedAt, machines, settings, checking, error, paused } = market;
     $('#marketResults').hidden = !settings.enabled;
     if (!settings.enabled) return;
-    $('#marketFound').textContent = error || !checkedAt ? '' : '· ' + machines.length + ' 台';
+    $('#marketFound').textContent = paused || error || !checkedAt ? '' : '· ' + machines.length + ' 台';
     $('#marketTime').textContent = (settings.region || '全部地区') + ' · ' +
-      (current.paused ? '监控已暂停' : checking ? '检测中…' : checkedAt ? '更新 ' + fmtTime(checkedAt) : '等待检测');
+      (paused ? '已暂停' : checking ? '检测中…' : checkedAt ? '更新 ' + fmtTime(checkedAt) : '等待检测');
     const list = $('#marketList');
-    if (error || !machines.length) {
-      const message = error ? '检测失败，' + error : checkedAt ? '所选型号暂无可租机器' : current.paused ? '请在监控台继续监控' : '正在查询空闲 GPU…';
+    if (paused || error || !machines.length) {
+      const message = paused ? '市场监控已暂停，继续后将重新查询空卡。'
+        : error ? '检测失败，' + error : checkedAt ? '所选型号暂无可租机器' : '正在查询空闲 GPU…';
       list.innerHTML = '<p class="empty">' + escapeHtml(message) + '</p>';
+      lastRows = null;
       return;
     }
-    list.innerHTML = machines.map(row => `<div class="market-row">
-      <strong>${escapeHtml(row.model)}</strong><span>${escapeHtml(row.region)} · ${escapeHtml(row.name)}</span>
-      <span class="price">${row.price == null ? '价格待确认' : '¥' + row.price.toFixed(2) + ' / 卡时'}</span>
-      <strong class="ok">可租 ${row.idle} 卡</strong></div>`).join('');
+    const html = machines.map(row => {
+      const url = directLink(row);
+      const details = `<strong>${escapeHtml(row.model)}</strong><span>${escapeHtml(row.region)} · ${escapeHtml(row.name)}</span>
+        <span class="price">${row.price == null ? '价格待确认' : '¥' + row.price.toFixed(2) + ' / 卡时'}</span>
+        <strong class="ok">可租 ${row.idle} 卡</strong>`;
+      if (current.providerType === 'mock') return `<div class="market-row">${details}</div>`;
+      const href = url || 'https://www.autodl.com/market/list';
+      return `<a class="market-row" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${details}
+        <span class="rent-action">${url ? '去租用' : '查看市场'} ↗</span></a>`;
+    }).join('');
+    // Don't interrupt a click or keyboard focus on unchanged inventory during polling.
+    if (lastRows !== html) {
+      const focused = list.contains(document.activeElement) && document.activeElement.href;
+      list.innerHTML = html;
+      lastRows = html;
+      if (focused) [...list.querySelectorAll('a')].find(link => link.href === focused)?.focus({ preventScroll: true });
+    }
   }
 
   function update(dashboard) {
-    const { market, accountSession: account, paused, providerType } = dashboard;
+    const { market, accountSession: account, providerType } = dashboard;
     if (!market) return;
     const key = account?.id || providerType;
     if (identity !== key) reset();
     identity = key;
     current = dashboard;
-    const { settings, machines, error, checkedAt, supported } = market;
+    const { settings, machines, error, checkedAt, supported, paused } = market;
     const status = !settings.enabled ? '已关闭' : paused ? '已暂停' : error ? '检测失败' : !checkedAt ? '等待检测' : '监控中';
     $('#marketOverview').hidden = !settings.enabled;
     $('#marketOverview span').textContent = (status === '监控中' ? machines.length + ' 台可租' : status) + ' →';
+    for (const button of pauseButtons) {
+      button.hidden = !supported || !settings.enabled;
+      button.textContent = paused ? '继续市场监控' : '暂停市场监控';
+      button.disabled = saving;
+    }
     if ($('[data-view="market"]').hidden) return;
     $('#marketAccount').textContent = (account?.name || (providerType === 'mock' ? '模拟数据' : 'AutoDL')) + ' · 按量计费 · 只提醒，不自动租用';
     $('#marketState').textContent = supported ? status : '未绑定';
-    $('#marketState').className = error ? 'error' : settings.enabled && !paused ? 'ok' : '';
+    $('#marketState').className = paused ? 'paused' : error ? 'error' : settings.enabled ? 'ok' : '';
     $('#marketUnavailable').hidden = supported;
     toggle.hidden = !supported;
     toggle.textContent = settings.enabled ? '关闭监控' : '开启监控';
@@ -124,31 +150,50 @@ export function marketPanel({ api, render, refresh, toast, fmtTime, escapeHtml }
     // Never rebuild the user's draft or steal focus during dashboard polling.
     if (saved !== JSON.stringify(settings)) populate();
     const counts = new Map(market.counts.map(item => [item.model, item]));
+    const best = new Map();
+    if (!paused && !error && checkedAt && settings.enabled && providerType !== 'mock') {
+      for (const row of machines) {
+        if (directLink(row) && row.idle > (best.get(row.model)?.idle ?? 0)) best.set(row.model, row);
+      }
+    }
     for (const input of inputs()) {
       const badge = input.parentElement.querySelector('small');
-      const count = counts.get(input.value);
-      badge.textContent = settings.region === region.value && count ? '空闲 ' + count.idle : '';
+      const link = input.closest('.market-choice').querySelector('a');
+      const count = !paused && counts.get(input.value);
+      const visible = input.checked && settings.region === region.value && count;
+      const row = visible && count.idle > 0 && best.get(input.value);
+      link.hidden = !row;
+      if (row) {
+        link.href = row.rentalUrl;
+        link.textContent = '空闲 ' + count.idle + ' ↗';
+        link.title = `前往 AutoDL 租用 ${row.model} · ${row.region} · ${row.name}（按量 1 卡）`;
+        link.setAttribute('aria-label', link.title);
+      } else {
+        link.removeAttribute('href');
+      }
+      badge.textContent = visible && !row ? '空闲 ' + count.idle : '';
       badge.title = count?.total ? '市场汇总：' + count.idle + ' / ' + count.total + ' 卡空闲' : '';
       badge.className = count?.idle > 0 ? 'ok' : '';
     }
     editState();
   }
 
-  async function save(enabled) {
+  async function changeMarket(button, path, body) {
+    if (saving || !current) return;
     const owner = identity;
-    const button = enabled && current.market.settings.enabled ? apply : toggle;
-    const settings = { accountId: current.accountSession?.id ?? null, enabled, all: all.checked,
-      models: all.checked ? [] : checked(), region: region.value };
+    const accountId = current.accountSession?.id ?? null;
     saving = true;
     button.setAttribute('aria-busy', 'true');
     toggle.disabled = apply.disabled = true;
+    for (const control of pauseButtons) control.disabled = true;
     $('#marketEditor').inert = true;
     feedback.textContent = '';
     try {
-      const dashboard = await api('/api/market/settings', { method: 'POST', body: JSON.stringify(settings) });
+      const dashboard = await api(path, { method: 'POST', body: JSON.stringify({ accountId, ...body }) });
       if (identity !== owner) return;
       render(dashboard);
-      toast(!enabled ? '市场监控已关闭' : dashboard.paused ? '设置已保存，请在监控台继续监控' : '市场监控已开启');
+      if ('paused' in body) toast(body.paused ? '市场监控已暂停' : '市场监控已继续');
+      else toast(!body.enabled ? '市场监控已关闭' : dashboard.market.paused ? '设置已保存，市场监控仍暂停' : '市场监控已开启');
       clearTimeout(pendingRefresh);
       // Only read the cached dashboard here; never launch another inventory scan.
       const showFirstScan = async () => {
@@ -157,7 +202,10 @@ export function marketPanel({ api, render, refresh, toast, fmtTime, escapeHtml }
       };
       if (dashboard.market.checking) pendingRefresh = setTimeout(showFirstScan, 1200);
     } catch (error) {
-      if (identity === owner) feedback.textContent = error.message;
+      if (identity === owner) {
+        if ($('[data-view="market"]').hidden) toast(error.message);
+        else feedback.textContent = error.message;
+      }
       if (error.status === 409 && current) refresh();
     } finally {
       button.removeAttribute('aria-busy');
@@ -167,13 +215,21 @@ export function marketPanel({ api, render, refresh, toast, fmtTime, escapeHtml }
     }
   }
 
+  function save(enabled) {
+    const button = enabled && current.market.settings.enabled ? apply : toggle;
+    return changeMarket(button, '/api/market/settings', { enabled, all: all.checked,
+      models: all.checked ? [] : checked(), region: region.value });
+  }
+  for (const button of pauseButtons) {
+    button.addEventListener('click', () => changeMarket(button, '/api/market/pause', { paused: !current.market.paused }));
+  }
   all.addEventListener('change', () => {
     for (const input of inputs()) input.checked = all.checked;
-    editState();
+    update(current);
   });
   search.addEventListener('input', filterChoices);
   region.addEventListener('change', () => update(current));
-  choices.addEventListener('change', editState);
+  choices.addEventListener('change', () => update(current));
   toggle.addEventListener('click', () => save(!current.market.settings.enabled));
   apply.addEventListener('click', () => save(true));
   retry.addEventListener('click', load);

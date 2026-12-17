@@ -43,8 +43,8 @@
             <p><span class="env">连接中</span>上次检测 <time id="lastChecked">—</time></p>
           </div>
           <div class="toolbar">
-            <button id="refreshButton"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg><span>立即检测</span></button>
-            <button id="pauseButton" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg><span>暂停监控</span></button>
+            <button id="refreshButton"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg><span>检测实例</span></button>
+            <button id="pauseButton" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg><span>暂停实例监控</span></button>
           </div>
         </section>
 
@@ -81,7 +81,10 @@
               </div>
               <div class="approval-foot"><span id="linkHint">一次性确认链接</span><button id="copyLink">复制确认链接</button></div>
             </section>
-            <a class="panel market-overview" id="marketOverview" href="#/market" hidden><strong>算力市场</strong><span></span></a>
+            <div class="panel market-overview" id="marketOverview" hidden>
+              <a href="#/market"><strong>算力市场</strong><span></span></a>
+              <button type="button" data-market-pause>暂停市场监控</button>
+            </div>
           </div>
           <section class="panel recent">
             <div class="panel-title"><h2>最近活动</h2><a href="#/logs">查看日志 →</a></div>
@@ -101,7 +104,10 @@
         <section class="panel">
           <div class="panel-title">
             <h2>空卡提醒 <span id="marketState"></span></h2>
-            <button id="marketToggle" type="button" role="switch" aria-label="算力市场空卡提醒" aria-checked="false" disabled>开启监控</button>
+            <div class="market-actions">
+              <button type="button" data-market-pause hidden>暂停市场监控</button>
+              <button id="marketToggle" type="button" role="switch" aria-label="算力市场空卡提醒" aria-checked="false" disabled>开启监控</button>
+            </div>
           </div>
           <div id="marketUnavailable" class="empty" hidden>请先在<a href="#/accounts">账号管理</a>启用一个 AutoDL 主账号或子账号。</div>
           <div id="marketEditor" hidden>
