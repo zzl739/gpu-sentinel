@@ -59,7 +59,7 @@ sudoedit .env.server
 | `ADMIN_SESSION_SECRET` | 第一个随机值，至少 32 个字符；更换后现有管理员会话会失效 |
 | `ACCOUNT_VAULT_KEY` | 第二个随机值，至少 32 个字符；备份后长期保留，不要在普通升级时更换 |
 | 通知渠道（可选） | 按 [Bark、Server酱和 Webhook 配置](notifications.md) 填写需要的渠道；未配置时仍可在网页确认开机 |
-| `POLL_INTERVAL_SECONDS` / `NOTIFICATION_MIN_INTERVAL_SECONDS` | 默认分别为 10 秒和 300 秒，可以调大。慢请求不会叠加轮询；自动通知按机器分别限频，重启后仍沿用该机器的记录。 |
+| `POLL_INTERVAL_SECONDS` / `NOTIFICATION_MIN_INTERVAL_SECONDS` | 检测间隔默认 10 秒，同机提醒间隔默认 300 秒，均可调大。首次保存[网页通知设置](notifications.md#在网页调整自动提醒)后，提醒间隔改用网页值，检测间隔仍由环境变量决定。 |
 | `GPU_SENTINEL_START_PAUSED` | 可选。维护或恢复时，在文件中加一行 `GPU_SENTINEL_START_PAUSED=true`，启动时先暂停实例监控以及已启用的市场监控。核对后在网页分别继续；要让以后重启自动监控，改回 `false` 并重新创建容器。 |
 | `BARK_FALLBACK_PROXY` | 默认留空。只有**容器自身**能通过回环地址访问可信 HTTP 代理、且 Node 支持代理时才适用。不可照抄 Windows 或宿主机的代理端口；标准镜像不含代理服务。具体限制见[通知指南](notifications.md)。 |
 
@@ -96,6 +96,8 @@ proxy_set_header X-Forwarded-Proto $scheme;
 proxy_set_header X-Forwarded-For $remote_addr;
 ```
 
+监控台用 `GET /api/dashboard/events` 接收 SSE 更新提示，再通过已授权的面板接口读取数据。请让反向代理转发该长连接，不缓存或缓冲事件流。断开时页面回退到轮询，不影响服务端的库存检测。
+
 若 OpenResty 自身运行在独立的桥接网络容器内，它的 `127.0.0.1` 不是宿主机。出现 502 时，先确认网络模式；可让两个容器加入受控的共享 Docker 网络，再用该网络中解析得到的 `http://gpu-sentinel:8787` 代理，不用把应用端口改成公网绑定。代理层若还有 CDN 或负载均衡，按可信代理链配置协议和客户端地址，不直接信任浏览器提交的转发头。
 
 用手机蜂窝网络测试 `https://gpu.example.com/`：应看到只输入密码的登录页。登录后浏览器使用 `Secure`、`HttpOnly`、`SameSite=Strict` 的 Cookie 保持会话。未登录请求 `https://gpu.example.com/api/dashboard` 应返回 401；如果返回 426，请检查域名、HTTPS 和代理的协议头。面板的 HTTPS 证书不等于该应用域名已经配置证书。
@@ -118,9 +120,11 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://gpu.example.com/api/dashboard
 
 ## 6. 升级与备份
 
-**先安排短暂停机。** 重建容器会使旧确认链接失效；先处理待确认项，等开机操作完成。不要仅凭「已暂停」判断服务重启后也会暂停。若希望维护时先静默验证，请在备份后、重建前按第 2 节设置启动暂停。
+**升级到 v1.0.0 的监控范围变化：** 旧版网页账号只要原来选了至少一个实例，升级后默认监控全部可见实例和以后新增的实例，包括原先未勾选的机器。仅绑定市场的账号保持不变。
 
-**从旧版本升级到 v0.2.0：** 先备份数据和配置，再对照新模板逐项补齐；不要直接把模板覆盖到 `.env.server`。新增的启动检查要求真实的 HTTPS 站点、关闭本机免登录、管理员密码及两个独立密钥。旧配置若使用 `APP_KEY` 代替管理员密码，请单独设置 `ADMIN_PASSWORD`；不用的 `APP_KEY` 可清空，若保留则需独立且至少 32 个字符。删除所有 `replace-with-…` 占位值（包括未用的 Server酱）。若旧数据使用了不符合新要求的账户加密密钥，不要直接换掉原密钥；先保留可恢复的旧环境，在隔离的空数据卷中重新绑定后再切换。
+**先安排短暂停机。** 重建容器会使旧确认链接失效；先处理待确认项，等开机操作完成。临时暂停不会跨重启保留。建议在备份后、重建前用 `sudoedit .env.server` 设置 `GPU_SENTINEL_START_PAUSED=true`，先核对旧账号再恢复轮询。
+
+**从 v0.2.0 之前的旧版升级**，还要对照新模板补齐安全配置；不要直接把模板覆盖到 `.env.server`。启动检查要求真实的 HTTPS 站点、关闭本机免登录、管理员密码及两个独立密钥。旧配置若使用 `APP_KEY` 代替管理员密码，请单独设置 `ADMIN_PASSWORD`；不用的 `APP_KEY` 可清空，若保留则需独立且至少 32 个字符。删除所有 `replace-with-…` 占位值（包括未用的 Server酱）。若旧数据使用了不符合新要求的账户加密密钥，不要直接换掉原密钥；先保留可恢复的旧环境，在隔离的空数据卷中重新绑定后再切换。
 
 账户数据在命名卷 `gpu-sentinel-data` 中。以本模板部署时，账户凭据用 `ACCOUNT_VAULT_KEY` 派生的密钥加密，卷内 `/data/accounts.json` 也包含选中的实例和激活账户。备份数据卷和配置，**另外安全保管原加密密钥**；如果曾用 Linux 自动生成的密钥加密旧记录，也要保留原 `master.key`。恢复时须同时具备原数据与对应密钥，仅有加密的 JSON 不够。不要在 Git 或普通网盘上备份明文配置。
 
@@ -164,7 +168,9 @@ curl -fsS http://127.0.0.1:8787/api/health
 
 只改了 `.env.server` 时，运行 `sudo docker compose up -d` 让 Compose 应用变更。只运行 `docker compose build` 或重启旧容器不会用新镜像替换旧容器。**不要用 [`docker compose down -v`](https://docs.docker.com/reference/cli/docker/compose/down/) 升级**，它会移除该编排声明的命名卷；在 1Panel 删除编排时也不要勾选删除数据卷。
 
-容器内版本号应与目标版本的 `package.json` 一致；若同一版本内有多次更新，可比较 `sudo sha256sum public/app.js` 与 `sudo docker compose exec -T gpu-sentinel sha256sum /app/public/app.js` 的哈希。两者相同但浏览器仍为旧版时，再检查站点反向代理目标与缓存。复查第 4、5 节，确保 HTTPS 登录、激活账号、市场设置和测试推送正常。服务会尝试恢复上次激活的账户，但上次的确认链接和活动时间线不会恢复。
+容器内版本号应与目标版本的 `package.json` 一致（本版为 `1.0.0`）；若同一版本内有多次更新，可比较 `sudo sha256sum public/app.js` 与 `sudo docker compose exec -T gpu-sentinel sha256sum /app/public/app.js` 的哈希。两者相同但浏览器仍为旧版时，再检查站点反向代理目标与缓存。
+
+服务会尝试恢复上次激活的账号，不恢复旧确认链接和活动日志。暂停启动后可能还没有实例列表，请先按[升级时核对旧账号](providers.md#升级时核对旧账号)检查监控范围和通知设置，再分别继续实例和市场监控。复查第 4、5 节的 HTTPS 登录及测试推送。下次要自动监控时，移除启动暂停配置，并在合适的维护时间执行 `sudo docker compose up -d` 使新配置生效。
 
 ### 6.3 失败时如何恢复
 

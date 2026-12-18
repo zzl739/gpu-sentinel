@@ -1,4 +1,7 @@
 import { AutoDLMarket, machineQuery } from './market.js';
+import { createRequire } from 'node:module';
+
+const { version } = createRequire(import.meta.url)('../package.json');
 
 export class MockProvider {
   constructor(targets) {
@@ -66,8 +69,11 @@ const AUTODL_GPU_NAMES = {
 };
 
 // Only these fields are needed to display an instance outside the monitoring allowlist.
-function displayInstance({ id, name, provider, model, region, price, instanceStatus, gpuAmount }) {
-  return { id, name, provider, model, region, price, instanceStatus, gpuAmount };
+export function displayInstance({ id, name, provider, model, region, price, instanceStatus, gpuAmount, instanceOrder }) {
+  return {
+    id, name, provider, model, region, price, instanceStatus, gpuAmount,
+    ...(instanceOrder !== undefined ? { instanceOrder } : {})
+  };
 }
 
 export class AutoDLProProvider {
@@ -145,11 +151,12 @@ export class AutoDLProProvider {
     return (await this.listDashboard()).targets;
   }
 
-  async startInstance(targetId) {
+  async startInstance(targetId, beforeStart) {
     if (this.instanceUuids.size > 0 && !this.instanceUuids.has(targetId)) throw new Error('实例不在 AutoDL 允许列表中');
     const latest = (await this.listAvailability()).find((target) => target.id === targetId);
     if (!latest) throw new Error('AutoDL Pro 实例不存在或不在允许列表中');
     if (latest.instanceStatus !== 'stopped') throw new Error(`实例当前状态为 ${latest.availabilityLabel}，未执行开机`);
+    beforeStart?.(latest);
     const body = { instance_uuid: targetId, payload: 'gpu' };
     if (this.startCommand) body.start_command = this.startCommand;
     const response = await this.request('/api/v1/dev/instance/pro/power_on', body);
@@ -169,10 +176,31 @@ const standardRoutes = {
   sub: ['/api/v1/sub_user/instance', '/api/v1/sub_user/user/machine/list', '/api/v1/sub_user/instance/power_on']
 };
 
+const inventoryPageSize = 100;
+const inventoryPageLimit = 100;
+const inventoryConcurrency = 3;
+
+function loginExpiredError() {
+  return Object.assign(new Error('AutoDL 登录已失效，请重新登录并更新账号'), { code: 'AUTODL_LOGIN_EXPIRED' });
+}
+
+function isLoginExpired(data) {
+  const code = String(data?.code ?? '').replace(/[\s_-]/g, '').toLowerCase();
+  if (/^(?:401|notlogin|notloggedin|loginrequired|invalidtoken|(?:login|session|token|accesstoken|jwt)(?:expired?|timeout|invalid))$/.test(code)) return true;
+  return [data?.msg, data?.message].some(message => typeof message === 'string' && (
+    /(?:登[录陆](?:状态|凭证|会话|信息|态)?|会话|令牌|token)\s*(?:已经|已)?(?:过期|失效|超时)|未登[录陆]|请先登[录陆]/i.test(message) ||
+    /\b(?:login|session|token|jwt)\s+(?:(?:has|is)\s+)?(?:expired|timed out)\b/i.test(message)
+  ));
+}
+
 export class AutoDLStandardProvider {
-  constructor({ accountType = 'sub', authorization, cookie = '', appVersion = '', baseUrl = 'https://www.autodl.com', instanceListPath, machineListPath, powerOnPath, referer = 'https://www.autodl.com/console/instance/list', instanceUuids = [], marketOnly = false, overrides = {}, fetchImpl = fetch }) {
+  constructor({
+    accountType = 'sub', authorization, cookie = '', appVersion = '', baseUrl = 'https://www.autodl.com',
+    instanceListPath, machineListPath, powerOnPath, referer = 'https://www.autodl.com/console/instance/list',
+    instanceUuids = [], monitorAll = false, excludedInstanceUuids = [], marketOnly = false, overrides = {}, fetchImpl = fetch
+  }) {
     if (!authorization) throw new Error('AutoDL standard provider requires AUTODL_WEB_AUTHORIZATION');
-    if (!instanceUuids.length && !marketOnly) throw new Error('AutoDL standard provider requires AUTODL_STANDARD_INSTANCE_UUIDS allowlist');
+    if (!instanceUuids.length && monitorAll !== true && !marketOnly) throw new Error('AutoDL standard provider requires AUTODL_STANDARD_INSTANCE_UUIDS allowlist');
     if (accountType !== 'main' && accountType !== 'sub') throw new Error('无效的 AutoDL 账号类型');
     const [defaultList, defaultInventory, defaultPowerOn] = standardRoutes[accountType];
     const normalize = (value) => value.startsWith('/') ? value : `/${value}`;
@@ -186,34 +214,64 @@ export class AutoDLStandardProvider {
     this.machineListPath = normalize(machineListPath ?? defaultInventory);
     this.powerOnPath = normalize(powerOnPath ?? defaultPowerOn);
     this.referer = referer;
-    this.instanceUuids = new Set(instanceUuids);
+    this.setInstanceSelection({ monitorAll, instanceUuids, excludedInstanceUuids });
     this.overrides = overrides;
     this.fetch = fetchImpl;
     this.market = new AutoDLMarket(this);
   }
 
+  setInstanceSelection({ monitorAll = false, instanceUuids = [], excludedInstanceUuids = [] }) {
+    this.monitorAll = monitorAll === true;
+    this.instanceUuids = new Set(instanceUuids);
+    this.excludedInstanceUuids = new Set(excludedInstanceUuids);
+  }
+
+  isMonitored(id) {
+    if (typeof id !== 'string' || !id.trim()) return false;
+    return this.monitorAll ? !this.excludedInstanceUuids.has(id) : this.instanceUuids.has(id);
+  }
+
   async request(path, body, signal) {
     const catalog = body === undefined;
-    const response = await this.fetch(`${this.baseUrl}${path}`, {
+    const timeout = AbortSignal.timeout(12_000);
+    const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    requestSignal.throwIfAborted();
+    const options = {
       method: catalog ? 'GET' : 'POST',
       headers: catalog ? {} : {
         authorization: this.authorization,
         ...(this.cookie ? { cookie: this.cookie } : {}),
         ...(this.appVersion ? { appversion: this.appVersion } : {}),
         'content-type': 'application/json;charset=UTF-8',
-        'user-agent': 'Mozilla/5.0 GPU-Sentinel/0.2.0',
+        'user-agent': `Mozilla/5.0 GPU-Sentinel/${version}`,
         origin: new URL(this.baseUrl).origin,
         referer: this.referer
       },
       body: JSON.stringify(body),
       redirect: 'error',
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(12_000)]) : AbortSignal.timeout(12_000)
-    });
+      signal: requestSignal
+    };
+    let response;
+    try { response = await this.fetch(`${this.baseUrl}${path}`, options); }
+    catch {
+      requestSignal.throwIfAborted();
+      throw new Error('无法连接 AutoDL 网页接口，请检查网络');
+    }
+    requestSignal.throwIfAborted();
+    if (response.status === 401) throw loginExpiredError();
     let data;
-    try { data = await response.json(); } catch { throw new Error(`AutoDL 网页接口返回了非 JSON 响应（HTTP ${response.status}）`); }
-    if (!response.ok || data.code !== 'Success') {
-      const message = data?.msg || data?.code || `HTTP ${response.status}`;
-      throw new Error(`AutoDL 网页接口请求失败：${message}`);
+    try { data = await response.json(); } catch {
+      requestSignal.throwIfAborted();
+      throw new Error(`AutoDL 网页接口返回了非 JSON 响应（HTTP ${response.status}）`);
+    }
+    requestSignal.throwIfAborted();
+    if (!response.ok || data?.code !== 'Success') {
+      // Upstream errors may echo account/session data. Only expose known categories.
+      if (response.status === 403 || /权限不足|无当前资源访问权限|无权访问/.test(data?.msg || data?.message)) {
+        throw new Error('AutoDL 网页接口请求失败：无当前资源访问权限');
+      }
+      if ((response.ok || response.status === 400) && isLoginExpired(data)) throw loginExpiredError();
+      throw new Error(response.ok ? 'AutoDL 网页接口请求失败，请检查账号或稍后重试' : `AutoDL 网页接口请求失败（HTTP ${response.status}）`);
     }
     return data;
   }
@@ -227,7 +285,8 @@ export class AutoDLStandardProvider {
         date_from: '', date_to: '', page_index: page, page_size: pageSize, status: [], charge_type: [],
         ...(this.accountType === 'main' ? { sub_name: '', unbind_sub_user: false } : {})
       }, signal);
-      const rows = Array.isArray(data?.list) ? data.list : [];
+      if (!Array.isArray(data?.list)) throw new Error('AutoDL 实例列表格式异常');
+      const rows = data.list;
       const previousSize = instances.size;
       for (const instance of rows) {
         if (instance.uuid) instances.set(instance.uuid, instance);
@@ -267,32 +326,96 @@ export class AutoDLStandardProvider {
       model: gpuType || snapshotModel || 'GPU',
       gpuAmount: Number(override.gpuAmount || firstValue(instance, ['req_gpu_amount', 'gpu_num', 'gpu_amount'], 1)),
       regionSigns,
-      price: Number(override.price || firstValue(instance, ['payg_price', 'price'], 0))
+      // A configured fallback must never hide a changed live quote at approval time.
+      price: Number(firstValue(instance, ['payg_price', 'price'], override.price || 0))
     };
   }
 
-  async machineHasCapacity(details, signal) {
-    if (!details.machineId || !details.regionSigns.length) {
-      return { available: false, reason: '缺少机器或地区信息，请配置覆盖项' };
+  async scanInventoryGroup({ details, pending }, signal) {
+    const { regionSigns, gpuType, gpuAmount } = details;
+    const seen = new Set();
+    let pages = 0, total = 0, read = 0, size = inventoryPageSize;
+    for (let page = 1; page <= inventoryPageLimit; page++) {
+      signal.throwIfAborted();
+      const { data } = await this.request(this.machineListPath,
+        machineQuery(regionSigns, gpuType ? [gpuType] : [], gpuAmount, page, inventoryPageSize), signal);
+      signal.throwIfAborted();
+      if (!Array.isArray(data?.list)) throw new Error('AutoDL 原机器库存格式异常');
+      const previous = seen.size;
+      for (const machine of data.list) {
+        const id = machine?.machine_id;
+        if (!id) throw new Error('AutoDL 原机器库存格式异常');
+        seen.add(id);
+        const matches = pending.get(id);
+        if (!matches) continue;
+        const value = machine.gpu_idle_num;
+        const idle = typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value) : value;
+        if (!Number.isSafeInteger(idle) || idle < 0) throw new Error('AutoDL 原机器空闲卡数异常');
+        for (const row of matches) row.availability = { available: idle >= gpuAmount, idle, found: true };
+        pending.delete(id);
+        if (!pending.size) return;
+      }
+
+      pages = Number(data.max_page) || pages;
+      total = Number(data.result_total ?? data.total_count ?? data.total) || total;
+      size = Number(data.page_size) || size;
+      read += data.list.length;
+      const more = pages > 0 ? page < pages : total > 0 ? read < total : data.list.length >= size;
+      if (seen.size === previous && (data.list.length || more)) throw new Error('AutoDL 原机器库存分页异常');
+      if (!more) return;
     }
-    const response = await this.request(this.machineListPath, machineQuery(
-      details.regionSigns, details.gpuType ? [details.gpuType] : [], details.gpuAmount
-    ), signal);
-    const machines = Array.isArray(response.data?.list) ? response.data.list : [];
-    const ownMachine = machines.find((machine) => machine.machine_id === details.machineId);
-    const idle = Number(ownMachine?.gpu_idle_num || 0);
-    return { available: idle >= details.gpuAmount, idle, found: Boolean(ownMachine) };
+    throw new Error('AutoDL 原机器库存页数超出上限');
+  }
+
+  async machineHasCapacity(details, signal) {
+    const row = { details };
+    await this.checkInventory([row], signal);
+    return row.availability || { available: false, idle: 0, found: false };
+  }
+
+  async checkInventory(rows, signal) {
+    signal?.throwIfAborted();
+    // Each query and its results belong to this round only, including power-on rechecks.
+    const groups = new Map();
+    for (const row of rows) {
+      const { machineId, regionSigns, gpuType, gpuAmount } = row.details;
+      if (!machineId || !regionSigns.length) {
+        row.availability = { available: false, reason: '缺少机器或地区信息，请配置覆盖项' };
+        continue;
+      }
+      if (!Number.isSafeInteger(gpuAmount) || gpuAmount < 1) throw new Error('AutoDL 实例所需卡数异常');
+      const key = JSON.stringify([[...new Set(regionSigns)].sort(), gpuType || '', gpuAmount]);
+      if (!groups.has(key)) groups.set(key, { details: row.details, pending: new Map() });
+      const { pending } = groups.get(key);
+      if (!pending.has(machineId)) pending.set(machineId, []);
+      pending.get(machineId).push(row);
+    }
+    if (!groups.size) return;
+    const controller = new AbortController();
+    const scoped = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    const queue = groups.values();
+    const worker = async () => {
+      for (const group of queue) await this.scanInventoryGroup(group, scoped);
+    };
+    try {
+      await Promise.all(Array.from({ length: Math.min(inventoryConcurrency, groups.size) }, worker));
+    } catch (error) {
+      controller.abort();
+      throw error;
+    }
   }
 
   async listDashboard(signal) {
     const targets = [], unmonitoredInstances = [];
-    for (const instance of await this.listAccountInstances(signal)) {
-      signal?.throwIfAborted();
+    const instances = await this.listAccountInstances(signal);
+    signal?.throwIfAborted();
+    const rows = instances.map((instance, instanceOrder) => {
       const status = String(instance.status || 'unknown').toLowerCase();
       const details = this.details(instance);
       const price = details.price >= 100 ? details.price / 1000 : details.price;
       const info = {
         id: instance.uuid,
+        instanceOrder,
         name: this.overrides[instance.uuid]?.name || instance.machine_alias || instance.name || instance.uuid,
         provider: 'AutoDL 普通实例',
         model: details.model,
@@ -301,12 +424,17 @@ export class AutoDLStandardProvider {
         instanceStatus: status,
         gpuAmount: details.gpuAmount
       };
-      if (!this.instanceUuids.has(instance.uuid)) {
+      const isStopped = status === 'stopped' || status === 'shutdown';
+      return { info, details, isStopped };
+    });
+    await this.checkInventory(rows.filter(row => row.isStopped && this.isMonitored(row.info.id)), signal);
+    signal?.throwIfAborted();
+    for (const { info, details, isStopped, availability = { available: false } } of rows) {
+      if (!this.isMonitored(info.id)) {
         unmonitoredInstances.push(displayInstance(info));
         continue;
       }
-      const isStopped = status === 'stopped' || status === 'shutdown';
-      const availability = isStopped ? await this.machineHasCapacity(details, signal) : { available: false };
+      const status = info.instanceStatus;
       targets.push({
         ...info,
         available: isStopped && availability.available,
@@ -318,23 +446,30 @@ export class AutoDLStandardProvider {
     return { targets, unmonitoredInstances };
   }
 
-  async listAvailability() {
-    return (await this.listDashboard()).targets;
+  async listAvailability(signal) {
+    return (await this.listDashboard(signal)).targets;
   }
 
-  async startInstance(targetId) {
-    if (!this.instanceUuids.has(targetId)) throw new Error('实例不在 AutoDL 允许列表中');
+  async startInstance(targetId, beforeStart) {
+    if (!this.isMonitored(targetId)) throw new Error('实例不在 AutoDL 允许列表中');
     const latest = (await this.listAvailability()).find((target) => target.id === targetId);
+    // Selection can change while refreshing the account and its machine inventory.
+    if (!this.isMonitored(targetId)) throw new Error('实例不在 AutoDL 允许列表中');
     if (!latest) throw new Error('AutoDL 实例不存在或网页授权已失效');
     if (latest.instanceStatus !== 'stopped' && latest.instanceStatus !== 'shutdown') throw new Error(`实例当前状态为 ${latest.availabilityLabel}，未执行开机`);
     if (!latest.available) throw new Error('原机器当前没有足够空闲 GPU，未执行开机');
+    // No async gap between validating the final quote and sending power_on.
+    beforeStart?.(latest);
     // The main account defaults to GPU mode when payload is omitted.
     const response = await this.request(this.powerOnPath, { instance_uuid: targetId, ...(this.accountType === 'sub' ? { payload: 'gpu' } : {}) });
     return { instanceId: targetId, status: 'starting', requestId: response.request_id || '' };
   }
 }
 
-export function createStandardProvider(config, { accountType = 'sub', authorization, cookie, appVersion, instanceUuids, id }) {
+export function createStandardProvider(config, {
+  accountType = 'sub', authorization, cookie, appVersion, instanceUuids = [], monitorAll, excludedInstanceUuids, id
+}) {
+  const automatic = Boolean(id) && monitorAll === true;
   return new AutoDLStandardProvider({
     accountType,
     authorization,
@@ -348,7 +483,9 @@ export function createStandardProvider(config, { accountType = 'sub', authorizat
     } : {}),
     referer: config.autoDlStandardReferer,
     instanceUuids,
-    marketOnly: Boolean(id) && instanceUuids.length === 0,
+    monitorAll: automatic,
+    excludedInstanceUuids,
+    marketOnly: Boolean(id) && !automatic && instanceUuids.length === 0,
     overrides: config.autoDlStandardOverrides
   });
 }

@@ -30,6 +30,34 @@ test('saved account credentials are encrypted and omitted from account listings'
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
+test('legacy bindings follow all instances except explicit switches, including after restart', () => {
+  const { directory, filePath, store } = fixture();
+  try {
+    const old = store.saveAccount({ name: 'existing', authorization: 'fixture', instanceUuids: ['one'] });
+    const only = store.saveAccount({ name: 'market', authorization: 'fixture', instanceUuids: [] });
+    const data = store.read();
+    for (const item of data.accounts) {
+      delete item.monitorAll;
+      delete item.excludedInstanceUuids;
+    }
+    store.write(data);
+    assert.equal(store.getActive().monitorAll, false);
+    assert.equal(store.activate(old.id).monitorAll, true);
+    const rows = ['one', 'two'];
+    assert.throws(() => store.saveInstanceSelection(only.id, 'one', false, rows), { statusCode: 409 });
+    assert.throws(() => store.saveInstanceSelection(old.id, 'other', true, rows), { statusCode: 404 });
+    store.saveInstanceSelection(old.id, 'one', false, rows);
+    store.saveInstanceSelection(old.id, 'two', false, ['two']);
+    const reopened = new AccountStore({ filePath, protect: store.protect, unprotect: store.unprotect });
+    assert.equal(reopened.getActive().monitorAll, true);
+    assert.deepEqual(reopened.getActive().excludedInstanceUuids, rows);
+    assert.deepEqual(reopened.saveInstanceSelection(old.id, 'one', true, rows).excludedInstanceUuids, ['two']);
+    reopened.activate(only.id);
+    assert.deepEqual(reopened.saveInstanceSelection(only.id, 'two', true, rows).excludedInstanceUuids, ['one']);
+    assert.deepEqual(reopened.read().accounts.map(a => a.credentials), data.accounts.map(a => a.credentials));
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
 test('account activation persists and deletion removes the selected account', () => {
   const { directory, store } = fixture();
   try {

@@ -1,3 +1,5 @@
+import { alertButton } from './notifications.js';
+
 // Direct links come from the inventory provider, not from the editable model labels.
 const directLink = row => row.rentalUrl?.startsWith('https://www.autodl.com/create/') ? row.rentalUrl : '';
 
@@ -99,15 +101,17 @@ export function marketPanel({ api, render, refresh, toast, fmtTime, escapeHtml }
         <strong class="ok">可租 ${row.idle} 卡</strong>`;
       if (current.providerType === 'mock') return `<div class="market-row">${details}</div>`;
       const href = url || 'https://www.autodl.com/market/list';
-      return `<a class="market-row" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${details}
-        <span class="rent-action">${url ? '去租用' : '查看市场'} ↗</span></a>`;
+      const alert = alertButton(current, 'market', row.machineId, row.name, true, escapeHtml);
+      return `<div class="market-host"><a class="market-row" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${details}
+        <span class="rent-action">${url ? '去租用' : '查看市场'} ↗</span></a>${alert}</div>`;
     }).join('');
     // Don't interrupt a click or keyboard focus on unchanged inventory during polling.
     if (lastRows !== html) {
-      const focused = list.contains(document.activeElement) && document.activeElement.href;
+      const focused = list.contains(document.activeElement) && document.activeElement;
       list.innerHTML = html;
       lastRows = html;
-      if (focused) [...list.querySelectorAll('a')].find(link => link.href === focused)?.focus({ preventScroll: true });
+      if (focused) [...list.querySelectorAll('a,button')].find(item => focused.href
+        ? item.href === focused.href : item.dataset.alertId === focused.dataset.alertId)?.focus({ preventScroll: true });
     }
   }
 
@@ -137,7 +141,8 @@ export function marketPanel({ api, render, refresh, toast, fmtTime, escapeHtml }
     toggle.classList.toggle('primary', !settings.enabled);
     toggle.setAttribute('aria-checked', String(settings.enabled));
     toggle.disabled = saving || (!catalog && !settings.enabled);
-    const channels = Object.entries(dashboard.notificationChannels).filter(([, enabled]) => enabled)
+    const selected = dashboard.notificationPolicy?.channels.market;
+    const channels = Object.entries(dashboard.notificationChannels).filter(([id, enabled]) => enabled && (!selected || selected.includes(id)))
       .map(([id]) => ({ serverChan: 'Server酱', bark: 'Bark', webhook: 'Webhook' })[id]);
     $('#marketChannel').textContent = !supported ? '' : providerType === 'mock' ? '演示模式不发送通知，退出演示后不保留设置。' :
       !channels.length ? '未启用通知渠道，请先在「通知与安全」核对配置。' : '空卡通知将发送至 ' + channels.join('、');

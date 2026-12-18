@@ -1,6 +1,6 @@
 {
   "name": "gpu-sentinel",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "license": "MIT",
   "repository": "github:zzl739/gpu-sentinel",
   "private": true,
@@ -12,7 +12,7 @@
     "start": "node src/server.js",
     "test": "node --test",
     "check:secrets": "node scripts/check-secrets.mjs",
-    "check": "node --check src/server.js && node --check src/market.js && node --check public/app.js && node --check public/market.js"
+    "check": "node --check src/server.js && node --check src/monitor.js && node --check src/providers.js && node --check src/market.js && node --check src/notification-policy.js && node --check src/dashboard-stream.js && node --check public/app.js && node --check public/dashboard-sync.js && node --check public/market.js && node --check public/notifications.js"
   },
   "engines": {
     "node": ">=20.6.0"

@@ -36,10 +36,17 @@
       <button id="adminLogout" hidden>退出登录</button>
     </header>
     <main id="content" tabindex="-1">
+      <div id="loginExpired" class="panel" role="alert" hidden>AutoDL 登录已失效，库存可能已过期。<a href="/#/accounts">更新登录 →</a></div>
       <div data-view="monitor">
+        <div class="metrics panel" aria-label="监控概况">
+          <div>实例总数<strong id="totalCount">—</strong></div>
+          <div>运行中<strong id="runningCount">—</strong></div>
+          <div>可确认开机<strong class="ok" id="availableCount">—</strong></div>
+          <a href="#/market">市场可租 ↗<strong id="rentalCount">—</strong></a>
+        </div>
         <section class="summary">
           <div>
-            <h1><strong id="availableCount">—</strong> <span id="summarySuffix">个实例可确认开机</span></h1>
+            <h1 id="currentAccount">监控台</h1>
             <p><span class="env">连接中</span>上次检测 <time id="lastChecked">—</time></p>
           </div>
           <div class="toolbar">
@@ -54,8 +61,8 @@
               <div class="panel-title"><h2>账号实例 <span id="targetCount"></span></h2><span id="targetSummary" class="muted">—</span></div>
               <div class="table-wrap">
                 <table aria-label="账号实例">
-                  <thead><tr><th>实例 / 提供商</th><th>GPU 型号 / 地域</th><th>单价 / 小时</th><th>状态 / 空闲卡</th><th>更新时间</th><th>监控 / 操作</th></tr></thead>
-                  <tbody id="targetsBody"><tr><td colspan="6" class="empty">正在获取监控状态…</td></tr></tbody>
+                  <thead><tr><th>实例</th><th>GPU 型号 / 地域</th><th>单价 / 小时</th><th>状态 / 空闲卡</th><th>更新时间</th><th>通知 / 静音</th><th>监控 / 操作</th></tr></thead>
+                  <tbody id="targetsBody"><tr><td colspan="7" class="empty">正在获取监控状态…</td></tr></tbody>
                 </table>
               </div>
             </section>
@@ -87,7 +94,7 @@
             </div>
           </div>
           <section class="panel recent">
-            <div class="panel-title"><h2>最近活动</h2><a href="#/logs">查看日志 →</a></div>
+            <div class="panel-title"><h2>最近重要活动</h2><a href="#/logs">查看全部 →</a></div>
             <ol class="events" id="recentEvents"></ol>
           </section>
         </div>
@@ -109,7 +116,7 @@
               <button id="marketToggle" type="button" role="switch" aria-label="算力市场空卡提醒" aria-checked="false" disabled>开启监控</button>
             </div>
           </div>
-          <div id="marketUnavailable" class="empty" hidden>请先在<a href="#/accounts">账号管理</a>启用一个 AutoDL 主账号或子账号。</div>
+          <div id="marketUnavailable" class="empty" hidden>请先在<a href="/#/accounts">账号管理</a>启用一个 AutoDL 主账号或子账号。</div>
           <div id="marketEditor" hidden>
             <div class="market-filters">
               <label>地区<select id="marketRegion"><option value="">全部地区</option></select></label>
@@ -142,7 +149,7 @@
             <div class="account-forms">
               <form id="accountForm" autocomplete="off">
                 <div class="account-form-heading"><h2 id="accountFormMode">新增 AutoDL 账号</h2><button id="newAccount" class="secondary" type="button" hidden>改为新增账号</button></div>
-                <p class="account-help">填写 AutoDL 网页请求标头，不要填登录密码。验证后可选择实例或仅绑定账号监控市场，确认后才会加密保存凭证。</p>
+                <p class="account-help">填写 AutoDL 网页请求标头，不要填登录密码。验证后确认保存，凭证会加密存储。</p>
                 <input id="accountId" type="hidden">
                 <div class="account-identity">
                   <label>账号类型<select id="accountType" name="accountType">
@@ -159,6 +166,7 @@
               </form>
               <form id="instanceSelection" hidden>
                 <h2 class="instance-picker-head">选择要监控的实例</h2>
+                <p class="account-help">新增实例会自动加入。取消勾选的实例保持关闭，也可以在监控台随时调整。</p>
                 <div id="instanceChoices" class="instance-choices"></div>
                 <button class="primary account-submit" type="submit">开始监控所选实例</button>
                 <button class="account-submit" type="submit" id="bindMarketOnly">仅绑定账号，去监控市场</button>
@@ -192,6 +200,42 @@
 
       <section class="view" data-view="settings" hidden>
         <h1>通知与安全</h1>
+        <form id="policy" class="panel" hidden>
+          <div class="panel-title"><h2>空卡通知</h2><span>适用于所有账号</span></div>
+          <div class="policy-body">
+            <div class="policy-grid">
+              <label>提醒模式
+                <select id="notifyMode">
+                  <option value="repeat">持续空闲时重复提醒</option>
+                  <option value="once">每次空闲仅提醒一次</option>
+                </select>
+              </label>
+              <label>同一台机器的最小间隔
+                <select id="notifyInterval">
+                  <option value="1">1 分钟</option><option value="5">5 分钟</option>
+                  <option value="10">10 分钟</option><option value="custom">自定义</option>
+                </select>
+              </label>
+              <label id="customField" hidden>自定义分钟数（1–1440）
+                <input id="customMinutes" type="number" min="1" max="1440" step="1" value="5" required>
+              </label>
+            </div>
+            <div class="quiet-hours">
+              <label><input type="checkbox" id="quietEnabled">免打扰（北京时间）</label>
+              <label>从<input id="quietStart" type="time" required></label>
+              <label>至<input id="quietEnd" type="time" required></label>
+            </div>
+            <div class="channel-sets">
+              <fieldset id="instanceChannels"><legend>实例监控</legend></fieldset>
+              <fieldset id="marketChannels"><legend>算力市场</legend></fieldset>
+            </div>
+            <div class="policy-actions">
+              <span class="muted" role="status" id="policyFeedback"></span>
+              <button type="button" id="resetPolicy">撤销修改</button>
+              <button class="primary" type="submit" id="savePolicy">保存通知设置</button>
+            </div>
+          </div>
+        </form>
         <div class="settings-stack">
           <div class="panel compact">
             <div class="panel-title"><h2>通知渠道</h2><span class="muted">环境变量配置</span></div>
@@ -210,6 +254,18 @@
         </div>
       </section>
     </main>
+    <dialog id="muteDialog" aria-labelledby="muteName">
+      <div class="panel-title"><h2 id="muteName">机器提醒</h2><button type="button" id="muteClose">关闭</button></div>
+      <div class="mute-body">
+        <p class="muted" id="muteTimes"></p>
+        <p id="muteHint"></p>
+        <div class="mute-actions">
+          <button data-minutes="30">30 分钟</button><button data-minutes="60">1 小时</button>
+          <button data-minutes="180">3 小时</button><button data-minutes="0" hidden>取消静音</button>
+        </div>
+        <small role="alert" id="muteError" class="error"></small>
+      </div>
+    </dialog>
   </div>
   <div id="toast" role="status" aria-live="polite"></div>
   <script type="module" src="/app.js"></script>

@@ -1,6 +1,8 @@
 import https from 'node:https';
 
 export class BarkTransportError extends Error {}
+// The only retryable error: no request body was handed to the socket.
+export class BarkConnectError extends BarkTransportError {}
 
 const connectFailures = new Set([
   'EAI_AGAIN', 'ENOTFOUND', 'ECONNREFUSED', 'ECONNRESET', 'ENETUNREACH',
@@ -72,7 +74,7 @@ async function attempt(url, options, proxy, request) {
       });
     });
   } catch (error) {
-    if (!proxy && !sent && !options.signal.aborted && connectFailures.has(error.code)) return null;
+    if (!sent && !options.signal.aborted && connectFailures.has(error.code)) return null;
     throw new BarkTransportError(proxy ? 'Bark 直连失败，本机代理也未收到成功响应' :
       sent ? 'Bark 响应中断，发送结果未知，未重复推送' : 'Bark 安全连接失败，请检查网络和服务地址');
   } finally {
@@ -85,7 +87,9 @@ export async function postBarkWithFallback(url, options, fallback, request = htt
   options.signal.throwIfAborted();
   const response = await attempt(url, options, '', request);
   if (response) return response;
-  if (!proxy) throw new BarkTransportError('无法连接 Bark 推送服务，请检查网络和服务地址');
+  if (!proxy) throw new BarkConnectError('无法连接 Bark 推送服务，请检查网络和服务地址');
   options.signal.throwIfAborted();
-  return attempt(url, options, proxy, request);
+  const viaProxy = await attempt(url, options, proxy, request);
+  if (!viaProxy) throw new BarkConnectError('Bark 直连和本机代理均未能建立连接');
+  return viaProxy;
 }

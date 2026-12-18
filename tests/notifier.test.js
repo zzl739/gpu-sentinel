@@ -1,10 +1,96 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Notifier } from '../src/notifier.js';
+import { BarkConnectError } from '../src/bark-transport.js';
 
 function response({ ok = true, status = 200, payload = { code: 0 } } = {}) {
   return { ok, status, async json() { return payload; } };
 }
+
+const allChannels = {
+  serverChanSendKey: 'fixture-server', barkDeviceKey: 'fixture-device',
+  webhookUrl: 'https://hooks.example.test/events'
+};
+
+test('requested channels restrict configured routes, including single and grouped notifications', async () => {
+  const calls = [];
+  const notifier = new Notifier(allChannels, async (url, { body }) => {
+    calls.push({ url, body });
+    return response({ payload: { code: url.includes('api.day.app') ? 200 : 0 } });
+  });
+  const item = {
+    target: { id: 'fixture', model: 'GPU', name: 'Example', price: 1, notifications: 'private' },
+    approvalUrl: 'https://example.test/approve/fixture', channels: ['private'], raw: 'private'
+  };
+  const host = { machineId: 'host', model: 'GPU', idle: 1, price: 2, channels: ['private'] };
+  const empty = { attempted: 0, succeeded: 0, errors: [], succeededChannels: [] };
+  assert.deepEqual(await notifier.sendAvailabilities([item], undefined, []), empty);
+  assert.deepEqual(await notifier.sendAvailabilities([item, item], undefined, []), empty);
+  assert.deepEqual(await notifier.sendMarketAvailability([host], undefined, []), empty);
+  assert.deepEqual(await notifier.sendLoginExpired(undefined, []), empty);
+  assert.deepEqual(await notifier.sendLoginExpired(AbortSignal.abort(), ['bark']), empty);
+  assert.equal(calls.length, 0);
+  const result = await notifier.sendAvailabilities([item], undefined, ['serverChan', 'serverChan']);
+  assert.deepEqual(result, { attempted: 1, succeeded: 1, errors: [], succeededChannels: ['serverChan'] });
+  assert.match(calls[0].url, /sctapi/);
+  await notifier.sendAvailabilities([item], undefined, ['webhook']);
+  await notifier.sendAvailabilities([item, item], undefined, ['webhook']);
+  await notifier.sendMarketAvailability([host], undefined, ['webhook']);
+  assert.equal(calls.length, 4);
+  for (const { url, body } of calls.slice(1)) {
+    assert.equal(url, allChannels.webhookUrl);
+    assert.doesNotMatch(body, /private|notifications|channels|raw/);
+  }
+  assert.equal(JSON.parse(calls[1].body).approvalUrl, item.approvalUrl);
+  assert.equal(JSON.parse(calls[2].body).items.length, 2);
+  assert.equal(JSON.parse(calls[3].body).event, 'market.available');
+  const limited = new Notifier({ ...allChannels, notificationChannels: ['bark'] }, notifier.fetch);
+  assert.deepEqual(await limited.sendLoginExpired(undefined, ['webhook', 'serverChan']), empty);
+  assert.equal(calls.length, 4);
+});
+
+test('login expiry only sends a generic instruction with no account information or links', async () => {
+  const calls = [];
+  const notifier = new Notifier({ ...allChannels, publicBaseUrl: 'https://private.example.test' }, async (url, { body }) => {
+    calls.push({ url, body });
+    return response({ payload: { code: url.includes('api.day.app') ? 200 : 0 } });
+  });
+  assert.deepEqual(await notifier.sendLoginExpired(), { attempted: 3, succeeded: 3, errors: [] });
+  const webhook = JSON.parse(calls.find(call => call.url === allChannels.webhookUrl).body);
+  const bark = JSON.parse(calls.find(call => call.url.includes('api.day.app')).body);
+  const serverChan = calls.find(call => call.url.includes('sctapi')).body;
+  assert.deepEqual(Object.keys(webhook).sort(), ['description', 'event', 'title']);
+  assert.equal(webhook.event, 'autodl.login_expired');
+  assert.match(webhook.title, /登录已过期/);
+  assert.match(webhook.description, /更新登录/);
+  assert.doesNotMatch(JSON.stringify(webhook), /fixture|private|https?:|approve|cookie|authorization/i);
+  assert.equal(bark.url, undefined);
+  assert.equal(bark.title, webhook.title);
+  assert.equal(bark.body, webhook.description);
+  assert.equal(serverChan.get('title'), webhook.title);
+  assert.equal(serverChan.get('desp'), webhook.description);
+});
+
+test('Bark retries do not replay other channels, and partial success lists only accepted routes', async () => {
+  const calls = [], waits = [];
+  const notifier = new Notifier(allChannels, async url => {
+    calls.push(url);
+    if (url.includes('api.day.app')) {
+      if (calls.filter(value => value === url).length === 1) throw new BarkConnectError('fixture');
+      return response({ payload: { code: 200 } });
+    }
+    if (url.includes('sctapi')) throw new Error('private');
+    return response();
+  }, async ms => { waits.push(ms); });
+  const result = await notifier.sendLoginExpired(undefined, ['bark', 'serverChan', 'webhook']);
+  assert.equal(calls.length, 4);
+  assert.deepEqual(waits, [2000]);
+  assert.equal(result.attempted, 3);
+  assert.equal(result.succeeded, 2);
+  assert.deepEqual(result.succeededChannels.sort(), ['bark', 'webhook']);
+  assert.equal(result.errors.length, 1);
+  assert.doesNotMatch(result.errors[0], /private/);
+});
 
 test('ServerChan test notification validates successful business response', async () => {
   const calls = [];

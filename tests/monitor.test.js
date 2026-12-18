@@ -32,6 +32,26 @@ test('approved action rechecks price and availability before start', async () =>
   const approval = monitor.snapshot().approvals[0];
   provider.targets[0].price = 3.1;
   await assert.rejects(() => monitor.decide(approval.token, 'approve'), /价格已变化/);
+  assert.equal(monitor.snapshot().approvals.length, 0);
+  provider.targets[0].price = 2.8;
+  await assert.rejects(monitor.decide(approval.token, 'approve'), { statusCode: 409 });
+});
+
+test('a new quote replaces the token in both the dashboard and the next notification', async () => {
+  let now = Date.now();
+  const { monitor, provider, sent } = fixture({ clock: () => new Date(now) });
+  const [old] = (await monitor.check()).approvals;
+  provider.targets[0].price = 3.1;
+  const [fresh] = (await monitor.check()).approvals;
+  assert.notEqual(fresh.token, old.token);
+  assert.equal(old.target.price, 2.8);
+  assert.equal(fresh.target.price, 3.1);
+  assert.equal(sent.length, 1);
+  now += 300000;
+  await monitor.check();
+  assert.equal(sent[1][0].approvalUrl, 'https://example.test/approve/' + fresh.token);
+  await assert.rejects(monitor.decide(old.token, 'approve'), /价格已变化/);
+  assert.equal((await monitor.decide(fresh.token, 'approve')).status, 'approved');
 });
 
 test('switching account provider clears old targets and approvals', async () => {
@@ -97,6 +117,74 @@ test('quick instance pause/resume ignores stale results and reuses a valid confi
   calls[1].resolve(provider.targets);
   assert.deepEqual((await resumed).approvals, first.approvals);
   assert.equal(sent.length, 1);
+});
+
+test('changing a selection cannot revive an in-flight approval or overwrite a failed save', async () => {
+  const { monitor, provider } = fixture();
+  let monitored = true;
+  provider.isMonitored = () => monitored;
+  provider.setInstanceSelection = settings => { monitored = settings.instanceUuids.length > 0; };
+  monitor.setProvider(provider, { id: 'account', selectedCount: 1, monitorAll: true });
+  const before = await monitor.check();
+  const token = before.approvals[0].token;
+  const toggle = (enabled, save = () => ({ monitorAll: true, instanceUuids: enabled ? ['gpu-1'] : [] })) =>
+    monitor.setInstanceMonitored('account', 'gpu-1', enabled, save);
+  assert.throws(() => toggle(false, () => { throw new Error('write failed'); }), /write failed/);
+  assert.equal(monitored, true);
+  assert.deepEqual(monitor.snapshot().approvals, before.approvals);
+  let finish;
+  provider.listAvailability = () => new Promise(resolve => { finish = resolve; });
+  const decision = monitor.decide(token, 'approve');
+  monitor.setPaused(true);
+  toggle(false);
+  toggle(true);
+  finish(provider.targets);
+  await assert.rejects(decision, { statusCode: 409 });
+  assert.equal(provider.targets[0].available, true);
+  assert.equal(monitor.snapshot().targets[0].available, false);
+  assert.deepEqual(monitor.snapshot().approvals, []);
+});
+
+test('a late inventory response cannot turn monitoring back on or notify a disabled instance', async () => {
+  const { monitor, provider, sent } = fixture();
+  let monitored = true;
+  provider.isMonitored = () => monitored;
+  provider.setInstanceSelection = () => { monitored = false; };
+  monitor.setProvider(provider, { id: 'account', selectedCount: 1, monitorAll: true });
+  await monitor.check({ notify: false });
+  const queries = [];
+  provider.listDashboard = signal => new Promise(resolve => queries.push({ signal, resolve }));
+  const stale = monitor.check();
+  const disabled = monitor.setInstanceMonitored('account', 'gpu-1', false,
+    () => ({ monitorAll: true, excludedInstanceUuids: ['gpu-1'], instanceUuids: [] }));
+  assert.equal(queries[0].signal.aborted, true);
+  assert.equal(disabled.approvals.length, 0);
+  const fresh = monitor.check();
+  queries[1].resolve({ targets: [], unmonitoredInstances: disabled.unmonitoredInstances });
+  await fresh;
+  queries[0].resolve({ targets: provider.targets, unmonitoredInstances: [] });
+  await stale;
+  const state = monitor.snapshot();
+  assert.equal(state.accountSession.selectedCount, 0);
+  assert.deepEqual(state.unmonitoredInstances.map(item => item.id), ['gpu-1']);
+  assert.deepEqual(state.targets, []);
+  assert.deepEqual(state.approvals, []);
+  assert.deepEqual(sent, []);
+});
+
+test('a toggle is refused while that instance is starting and nothing is saved', async () => {
+  const { monitor, provider } = fixture();
+  provider.isMonitored = () => true;
+  provider.setInstanceSelection = () => assert.fail('must not change selection');
+  monitor.setProvider(provider, { id: 'account', selectedCount: 1, monitorAll: true });
+  const { approvals } = await monitor.check({ notify: false });
+  provider.startInstance = async () => {
+    assert.throws(() => monitor.setInstanceMonitored('account', 'gpu-1', false,
+      () => assert.fail('must not save')), { statusCode: 409 });
+    return { status: 'starting' };
+  };
+  assert.equal((await monitor.decide(approvals[0].token, 'approve')).status, 'approved');
+  assert.equal(monitor.snapshot().accountSession.selectedCount, 1);
 });
 
 test('pausing the standard provider aborts instance HTTP reads including capacity requests', async () => {

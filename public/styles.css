@@ -96,15 +96,24 @@ button:enabled:active { transform: translateY(1px) scale(.985) }
 /* Overview and data */
 main { margin: auto; width: min(1480px, 100% - 2 * var(--gutter)); padding-bottom: 40px }
 .summary,.panel-title,.approval-head,.approval-foot,.account-form-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px }
-.summary { padding: 24px 0 }
-.summary strong { color: var(--green); font-size: 32px; line-height: 1 }
+.summary { padding: 18px 0 }
+.summary h1 { font-size: 18px }
+.metrics { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); margin-top: 22px; padding: 16px 0 }
+.metrics > * { padding-inline: clamp(12px,2vw,32px); color: var(--muted); font-size: 14px; text-decoration: none }
+.metrics > * + * { border-left: 1px solid var(--line) }
+.metrics strong { display: block; line-height: 36px; font-size: 28px; font-weight: 600; margin-top: 4px }
+.metrics strong:not(.ok) { color: var(--text) }
+.metrics a,.metrics strong.metric-note { color: var(--blue) }
+.metrics a:hover { text-decoration: underline }
+.metrics strong.metric-note { font-size: 17px }
+#loginExpired { padding: 12px 16px; margin-top: 16px; color: var(--amber) }
 .summary p { color: var(--muted); margin-top: 6px; font-size: 13px }
 .env { padding-right: 12px; margin-right: 12px; border-right: 1px solid #43556a }
 .toolbar,.actions,.saved-account-actions { display: flex; gap: 8px }
 .toolbar button,.actions button,.primary { min-height: 44px; padding: 10px 16px }
-.toolbar svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 2 }
+.toolbar svg { flex: none; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 2 }
 #refreshButton,[data-target] { color: var(--blue) }
-.dashboard-grid { display: grid; grid-template-columns: minmax(0,1fr) clamp(316px,28vw,420px); gap: var(--gap); align-items: start }
+.dashboard-grid { display: grid; grid-template-columns: minmax(0,1fr); gap: var(--gap); align-items: start }
 .monitor-stack,.settings-stack { display: grid; grid-template-columns: minmax(0,1fr); gap: var(--gap); min-width: 0 }
 .settings-stack { grid-template-columns: repeat(2,minmax(0,1fr)); align-items: start }
 .panel,.approval-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); min-width: 0 }
@@ -115,17 +124,53 @@ main { margin: auto; width: min(1480px, 100% - 2 * var(--gutter)); padding-botto
 table { border-spacing: 0; width: 100%; table-layout: fixed; text-align: left; font-size: 13px; color: #d7e2ef }
 th,td { padding: 12px 8px; border-bottom: 1px solid var(--soft-line) }
 th { background: #0a1726; color: var(--muted); font-weight: 500; padding-block: 10px }
-th:first-child,td:first-child { padding-left: 16px; width: 22% }
+th:first-child,td:first-child { padding-left: 16px }
 th:nth-child(2) { width: 18% }
-th:nth-child(3) { width: 14% }
-th:nth-child(4) { width: 20% }
-th:nth-child(5) { width: 12% }
+th:nth-child(3) { width: 11% }
+th:nth-child(4) { width: 18% }
+th:nth-child(5) { width: 10% }
+th:nth-child(6) { width: 15% }
 th:last-child,.target-action { text-align: right; padding-right: 16px; width: 14% }
 td strong { color: var(--text); font-size: 14px }
 td small,.saved-account small,.instance-choice small { display: block; margin-top: 2px; font-size: 12px }
 td.price { font-weight: 600; font-size: 14px }
 .availability,.target-action { color: var(--muted) }
 [data-target] { padding-inline: 9px; white-space: nowrap }
+.target-action > div { display: flex; justify-content: flex-end; align-items: center; gap: 8px }
+.target-action:has(.instance-toggle) [data-target] { padding-inline: 5px }
+button.instance-toggle {
+  flex: none; padding: 0 4px; min-width: 44px; min-height: 44px; border: 0;
+  background: transparent; font-size: 13px; color: var(--muted); white-space: nowrap;
+}
+.instance-toggle span {
+  display: flex; align-items: center; width: 36px; height: 20px; padding: 2px;
+  background: #566b82; border-radius: 12px; transition: background-color .15s;
+}
+.instance-toggle span::before {
+  content: ""; width: 16px; height: 16px; border-radius: 50%; background: var(--text);
+  transition: transform .18s ease-out;
+}
+.instance-toggle[aria-checked=true] span { background: var(--green) }
+.instance-toggle[aria-checked=true] span::before { transform: translateX(16px); background: var(--bg) }
+.instance-toggle[aria-busy=true]::before { display: none }
+.instance-toggle[aria-busy=true] span { opacity: .55 }
+.alert-cell { padding-block: 6px }
+.host-alert {
+  border: 1px solid transparent; display: grid; gap: 2px; text-align: left;
+  justify-content: start; padding: 4px 6px; margin-left: -6px;
+  font-size: 13px; background: transparent; color: var(--muted);
+}
+.host-alert span:last-child:not(.paused) { color: var(--blue) }
+#muteDialog {
+  background: var(--surface); color: var(--text); border: 1px solid var(--line);
+  border-radius: var(--radius); padding: 0; width: min(420px, 100% - 24px);
+}
+#muteDialog::backdrop { background: #030915bb }
+.mute-body { padding: 16px; display: grid; gap: 12px }
+.mute-actions { display: flex; flex-wrap: wrap; gap: 8px }
+.mute-actions button { flex: 1 1 76px; padding-inline: 6px }
+.mute-actions button:last-child { flex-basis: 100%; color: var(--green) }
+#muteError:empty { display: none }
 .availability.running { color: var(--blue) }
 tbody tr:last-child td { border-bottom: none }
 
@@ -137,7 +182,8 @@ tbody tr:last-child td { border-bottom: none }
 .confirm-box h3 { color: var(--amber) }
 .confirm-box p,.account-help,.approval-foot,.approval-link-notice { color: var(--muted); font-size: 13px }
 .confirm-box p,.account-help { margin: 8px 0 16px }
-.actions button,.toolbar button { flex: 1; white-space: nowrap }
+.actions button { flex: 1; white-space: nowrap }
+.toolbar button { flex: 1 0 auto; white-space: nowrap }
 .approval-foot { padding: 10px 16px; border-top: 1px solid var(--line) }
 .approval-foot button { flex: none }
 .approval-link-notice { padding: 16px }
@@ -165,6 +211,20 @@ tbody tr:last-child td { border-bottom: none }
 [data-account-action=delete] { margin-left: auto; background: transparent; border-color: transparent }
 
 /* Recent events and settings */
+#policy { margin-bottom: var(--gap) }
+.policy-body { padding: 16px; display: grid; gap: 16px }
+.policy-grid,.channel-sets { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px }
+.policy-grid:has(#customField:not([hidden])) { grid-template-columns: repeat(3,minmax(0,1fr)) }
+.policy-grid label { display: grid; gap: 6px }
+.policy-actions,.quiet-hours,.channel-options { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px }
+.policy-actions { border-top: 1px solid var(--line); padding-top: 16px; gap: 8px }
+.policy-actions span { flex: 1; font-size: 13px }
+.channel-sets fieldset { margin: 0; padding: 6px 12px; border: 1px solid var(--line); border-radius: 6px; min-width: 0 }
+.channel-sets legend { padding-inline: 4px; font-weight: 600 }
+.channel-options label,.quiet-hours label { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer }
+.channel-options label:has(:disabled),.quiet-hours label:has(:disabled) { color: var(--muted); cursor: default }
+#policy input[type=checkbox] { width: 17px; height: 17px; accent-color: var(--blue); margin: 0 }
+#policy input[type=time] { width: auto }
 .recent .panel-title { padding-block: 4px }
 .recent a { display: flex; align-items: center; min-height: 44px; font-size: 13px; text-decoration: none }
 .recent a:hover { text-decoration: underline }
@@ -232,7 +292,10 @@ tbody tr:last-child td { border-bottom: none }
 #marketResults { margin-top: var(--gap) }
 #marketList { max-height: 52vh; overflow-y: auto }
 .market-row { display: grid; grid-template-columns: 1.25fr 1.5fr 1fr .7fr; align-items: center; padding: 12px 16px; gap: 8px }
-.market-row + .market-row { border-top: 1px solid var(--soft-line) }
+.market-row + .market-row,.market-host + .market-host { border-top: 1px solid var(--soft-line) }
+.market-host { display: grid; grid-template-columns: minmax(0,1fr) 142px; align-items: center; gap: 12px }
+.market-host:has(a:only-child) { grid-template-columns: minmax(0,1fr) }
+.market-host .host-alert { margin: 4px 12px 4px 0 }
 .market-row strong:last-child { text-align: right }
 a.market-row { grid-template-columns: 1.25fr 1.5fr 1fr .7fr auto; color: inherit; text-decoration: none; min-height: 52px }
 a.market-row:hover,a.market-row:focus-visible { background: var(--control) }
@@ -243,18 +306,22 @@ a.market-row:hover .rent-action { text-decoration: underline }
 
 @media (max-width: 1100px) {
   :root { --gutter: 16px; --gap: 12px }
-  .dashboard-grid { grid-template-columns: minmax(0,1fr) 304px }
   .saved-account-actions { gap: 4px }
   .saved-account-actions button { padding-inline: 8px }
   th:last-child,.target-action { padding-right: 10px; width: 15% }
-  th:first-child { width: 19% }
-  th:nth-child(4) { width: 22% }
+}
+@media (min-width: 811px) {
+  th:last-child,.target-action { width: 154px }
+  th:nth-child(6) { min-width: 125px }
+}
+@media (min-width: 811px) and (max-width: 960px) {
+  th:nth-child(5),.checked { display: none }
+  th:nth-child(6) { width: 16% }
 }
 @media (max-width: 1000px) {
   :root { --bar: 60px }
   .topbar { gap: 12px }
   #navigation { margin-left: 8px }
-  .dashboard-grid { grid-template-columns: minmax(0,1fr) }
   input,form select,textarea { font-size: 16px }
 }
 @media (max-width: 810px) {
@@ -268,8 +335,11 @@ a.market-row:hover .rent-action { text-decoration: underline }
   .view h1 { font-size: 17px }
   .topbar button { padding: 6px 10px }
   .summary { padding: 16px 0; align-items: stretch; flex-direction: column }
-  .summary h1 { font-size: 20px }
-  .summary strong { font-size: 26px }
+  .summary h1 { font-size: 17px }
+  .metrics { margin-top: 16px; padding: 12px 0 }
+  .metrics > * { padding-inline: 4px; font-size: 13px; text-align: center }
+  .metrics strong { font-size: 22px; line-height: 30px }
+  .metrics strong.metric-note { font-size: 15px }
   .toolbar button,.actions button { padding: 8px }
   .toolbar button { flex: 1 }
   .market-overview { padding: 8px 12px; gap: 8px }
@@ -283,13 +353,27 @@ a.market-row:hover .rent-action { text-decoration: underline }
   tr .empty { grid-column: 1/-1 }
   td:nth-child(1) { grid-area: 1 / 1 }
   td:nth-child(2) { grid-area: 2 / 1 }
-  td:nth-child(2) small { display: inline; margin-left: 6px }
+  td:nth-child(2) small { display: inline-block; margin: 0 0 0 6px }
   td.price { grid-area: 3 / 1; align-self: center }
   td.price::after { content: " / 小时"; font-size: 12px; font-weight: 400 }
   td:nth-child(4) { grid-area: 1 / 2; text-align: right }
   .checked { grid-area: 2 / 2; color: var(--muted); text-align: right }
   .checked::before { content: "更新 " }
   .target-action { grid-area: 3 / 2; align-self: center }
+  .alert-cell { grid-area: 4 / 1 / 5 / -1 }
+  .alert-cell:empty { display: none }
+  .host-alert { display: flex; width: 100%; margin: 0; padding: 4px; font-size: 13px; gap: 8px; justify-content: space-between; flex-wrap: wrap }
+  .host-alert::before { content: '通知'; color: var(--muted) }
+  .market-host { grid-template-columns: minmax(0,1fr); gap: 0 }
+  .market-host .host-alert { width: calc(100% - 16px); margin: 0 8px 8px }
+  .market-host .market-row { padding-bottom: 4px }
+  .channel-sets,.policy-grid,.policy-grid:has(#customField:not([hidden])) { grid-template-columns: minmax(0,1fr) }
+  .quiet-hours { gap: 8px }
+  .quiet-hours label:first-child,.policy-actions span { flex-basis: 100% }
+  .quiet-hours label:not(:first-child) { flex: 1; min-width: 0 }
+  #policy input[type=time] { padding: 4px; width: 100% }
+  .policy-body { padding: 12px }
+  .policy-actions button { flex: 1; padding-inline: 5px }
   tbody tr:last-child { border-bottom: none }
   .account-columns,.settings-stack,.approval-layout { grid-template-columns: minmax(0,1fr) }
   .saved-accounts { border: 0; border-top: 1px solid var(--line) }
@@ -323,6 +407,8 @@ a.market-row:hover .rent-action { text-decoration: underline }
   .market-help { padding: 8px 12px 12px }
 }
 @media (max-width: 460px) {
+  .metrics { grid-template-columns: repeat(2,minmax(0,1fr)); row-gap: 12px }
+  .metrics > :nth-child(3) { border-left: none }
   .account-identity { grid-template-columns: minmax(0,1fr); gap: 0 }
   .brand-mark { display: none }
   #adminLogout { padding: 4px; background: transparent; border: none }

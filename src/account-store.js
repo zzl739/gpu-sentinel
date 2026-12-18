@@ -128,7 +128,12 @@ export class AccountStore {
     if (!fs.existsSync(this.filePath)) return { version: 1, activeAccountId: null, accounts: [] };
     const data = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
     if (data.version !== 1 || !Array.isArray(data.accounts)) throw new Error('本地账号库格式无效');
-    for (const account of data.accounts) account.accountType ??= 'sub';
+    for (const account of data.accounts) {
+      account.accountType ??= 'sub';
+      // Old bindings had only a list of IDs. An empty list meant market only.
+      account.monitorAll ??= account.instanceUuids.length > 0;
+      account.excludedInstanceUuids ??= [];
+    }
     return data;
   }
 
@@ -145,7 +150,8 @@ export class AccountStore {
     return data.accounts.map(({ credentials, marketSettings, ...account }) => ({ ...account, active: account.id === data.activeAccountId }));
   }
 
-  saveAccount({ id = '', name, accountType = 'sub', authorization, cookie, appVersion = '', instanceUuids }) {
+  saveAccount({ id = '', name, accountType = 'sub', authorization, cookie, appVersion = '', instanceUuids,
+    monitorAll = instanceUuids.length > 0, excludedInstanceUuids = [] }) {
     const data = this.read();
     const now = this.clock().toISOString();
     const existing = id ? data.accounts.find((account) => account.id === id) : null;
@@ -156,6 +162,8 @@ export class AccountStore {
     account.accountType = accountType;
     account.credentials = this.protect(JSON.stringify({ authorization, cookie, appVersion }));
     account.instanceUuids = [...new Set(instanceUuids)];
+    account.monitorAll = monitorAll;
+    account.excludedInstanceUuids = [...new Set(excludedInstanceUuids)];
     account.updatedAt = now;
     if (!existing) data.accounts.push(account);
     data.activeAccountId = account.id;
@@ -195,6 +203,27 @@ export class AccountStore {
     return data.activeAccountId ? this.getAccount(data.activeAccountId) : null;
   }
 
+  saveInstanceSelection(accountId, instanceId, enabled, visibleIds) {
+    const data = this.read();
+    const account = data.accounts.find(item => item.id === accountId);
+    if (!account || data.activeAccountId !== accountId) {
+      throw Object.assign(new Error('当前监控账号已变更，请刷新后重试'), { statusCode: 409 });
+    }
+    if (!visibleIds.includes(instanceId)) throw Object.assign(new Error('实例不存在或已移除'), { statusCode: 404 });
+    // Opting in from market-only must not also enable every other existing row.
+    const excluded = new Set(account.monitorAll ? account.excludedInstanceUuids : visibleIds);
+    if (enabled) excluded.delete(instanceId);
+    else excluded.add(instanceId);
+    const selection = {
+      monitorAll: true,
+      excludedInstanceUuids: [...excluded],
+      instanceUuids: visibleIds.filter(id => !excluded.has(id))
+    };
+    Object.assign(account, selection, { updatedAt: this.clock().toISOString() });
+    this.write(data);
+    return selection;
+  }
+
   saveMarketSettings(accountId, settings) {
     const data = this.read();
     const account = data.accounts.find(item => item.id === accountId);
@@ -212,6 +241,12 @@ export class AccountStore {
   notificationThrottle() {
     const records = this.read().machineNotificationAttempts;
     return Array.isArray(records) ? records : [];
+  }
+
+  saveNotificationPolicy(settings) {
+    const data = this.read();
+    data.notificationPolicy = settings;
+    this.write(data);
   }
 
   saveNotificationThrottle(records) {

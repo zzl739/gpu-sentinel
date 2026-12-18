@@ -8,6 +8,7 @@ import { Notifier } from './notifier.js';
 import { Monitor } from './monitor.js';
 import { AccountStore } from './account-store.js';
 import { AdminAuth } from './admin-auth.js';
+import { DashboardStreams } from './dashboard-stream.js';
 import { demoMarket } from './market.js';
 
 // The demo must never restore a saved account or contact a configured provider.
@@ -27,9 +28,12 @@ const initialProvider = createProvider(config);
 if (demo) initialProvider.market = demoMarket;
 const monitor = new Monitor({
   ...config,
+  demo,
   provider: initialProvider,
   notifier: new Notifier(config),
   notificationThrottle: demo ? undefined : {
+    settings: () => accountStore.read().notificationPolicy,
+    saveSettings: settings => accountStore.saveNotificationPolicy(settings),
     read: () => accountStore.notificationThrottle(),
     write: (records) => accountStore.saveNotificationThrottle(records)
   }
@@ -39,6 +43,7 @@ const adminAuth = new AdminAuth({
   sessionSecret: config.adminSessionSecret,
   ttlMs: config.adminSessionTtlMs
 });
+const dashboardStreams = new DashboardStreams(monitor, adminAuth);
 const pendingAutoDlSessions = new Map();
 const AUTODL_SESSION_TTL_MS = 10 * 60 * 1000;
 
@@ -130,6 +135,7 @@ async function activateStoredAccount(account, { check = true } = {}) {
     name: account.name,
     type: account.accountType === 'main' ? 'AutoDL 主账号' : 'AutoDL 子账号',
     accountType: account.accountType,
+    monitorAll: account.monitorAll,
     selectedCount: account.instanceUuids.length,
     boundAt: account.lastUsedAt || account.updatedAt
   }, account.marketSettings);
@@ -148,7 +154,8 @@ const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=u
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-    if (req.method === 'POST' || req.method === 'DELETE') {
+    const dashboardEvents = url.pathname === '/api/dashboard/events' && req.method === 'GET';
+    if (req.method === 'POST' || req.method === 'DELETE' || dashboardEvents) {
       const expectedOrigin = localConfigurationRequest(req) ? url.origin : new URL(config.publicBaseUrl).origin;
       if ((req.headers.origin && req.headers.origin !== expectedOrigin) ||
           ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])) {
@@ -184,6 +191,7 @@ const server = http.createServer(async (req, res) => {
       });
     }
     if (url.pathname === '/api/admin/logout' && req.method === 'POST') {
+      dashboardStreams.logout(cookies(req).gpu_admin);
       return send(res, 200, { authenticated: false }, 'application/json; charset=utf-8', {
         'set-cookie': adminCookie('', 0, requestIsHttps(req))
       });
@@ -215,10 +223,16 @@ const server = http.createServer(async (req, res) => {
       pendingAutoDlSessions.set(token, {
         ...session,
         accountId,
+        updatedAt: savedAccount?.updatedAt,
         instanceIds: new Set(instances.map((instance) => instance.id)),
         expiresAt: Date.now() + AUTODL_SESSION_TTL_MS
       });
-      return send(res, 200, { token, expiresInSeconds: AUTODL_SESSION_TTL_MS / 1000, instances, selectedInstanceUuids: savedAccount?.instanceUuids || [] });
+      const monitorAll = savedAccount?.monitorAll ?? true;
+      const excluded = new Set(savedAccount?.excludedInstanceUuids);
+      const selectedInstanceUuids = monitorAll
+        ? instances.map(item => item.id).filter(id => !excluded.has(id))
+        : savedAccount.instanceUuids;
+      return send(res, 200, { token, expiresInSeconds: AUTODL_SESSION_TTL_MS / 1000, instances, monitorAll, selectedInstanceUuids });
     }
     if (url.pathname === '/api/autodl/session/select' && req.method === 'POST') {
       if (!configurationAuthorized(req, res)) return;
@@ -227,11 +241,23 @@ const server = http.createServer(async (req, res) => {
       if (!pending || pending.expiresAt <= Date.now()) return send(res, 410, { error: '账号验证已过期，请重新绑定' });
       if (body.accountId !== undefined && body.accountId !== pending.accountId) return send(res, 400, { error: '请重新验证要更新的账号' });
       const selected = Array.isArray(body.instanceUuids) ? [...new Set(body.instanceUuids.map(String))] : [];
-      if (!selected.length && body.marketOnly !== true) return send(res, 400, { error: '请至少选择一个实例，或选择仅监控市场' });
+      if (!selected.length && body.marketOnly !== true && !(body.monitorAll === true && Array.isArray(body.instanceUuids))) {
+        return send(res, 400, { error: '请至少选择一个实例，或选择仅监控市场' });
+      }
       if (selected.length && body.marketOnly === true) return send(res, 400, { error: '仅监控市场时不能同时勾选实例' });
       if (selected.some((id) => !pending.instanceIds.has(id))) return send(res, 400, { error: '选择中包含当前账号以外的实例' });
       const name = String(body.name || '').trim();
       if (!name) return send(res, 400, { error: '请填写账号名称' });
+      const existing = pending.accountId && accountStore.list().find(item => item.id === pending.accountId);
+      if (pending.accountId && (!existing || existing.updatedAt !== pending.updatedAt)) {
+        return send(res, 409, { error: '账号或实例选择已更改，请重新验证' });
+      }
+      const excluded = new Set(existing?.excludedInstanceUuids);
+      const checked = new Set(selected);
+      for (const id of pending.instanceIds) {
+        if (checked.has(id)) excluded.delete(id);
+        else excluded.add(id);
+      }
       const saved = accountStore.saveAccount({
         id: pending.accountId,
         name,
@@ -239,11 +265,24 @@ const server = http.createServer(async (req, res) => {
         authorization: pending.authorization,
         cookie: pending.cookie,
         appVersion: pending.appVersion,
-        instanceUuids: selected
+        instanceUuids: selected,
+        monitorAll: body.marketOnly !== true,
+        excludedInstanceUuids: body.marketOnly === true ? [] : [...excluded]
       });
       pendingAutoDlSessions.delete(String(body.token || ''));
       const account = accountStore.activate(saved.id);
       return send(res, 200, await activateStoredAccount(account));
+    }
+    if (url.pathname === '/api/autodl/instances/monitor' && req.method === 'POST') {
+      if (!configurationAuthorized(req, res)) return;
+      const body = await readJson(req);
+      if (typeof body?.accountId !== 'string' || !body.accountId || typeof body.instanceId !== 'string' ||
+          !body.instanceId || typeof body.enabled !== 'boolean') {
+        return send(res, 400, { error: '请指定账号、实例和监控开关状态' });
+      }
+      const { accountId, instanceId, enabled } = body;
+      return send(res, 200, monitor.setInstanceMonitored(accountId, instanceId, enabled,
+        ids => accountStore.saveInstanceSelection(accountId, instanceId, enabled, ids)));
     }
     if (url.pathname === '/api/autodl/accounts' && req.method === 'GET') {
       if (!configurationAuthorized(req, res)) return;
@@ -314,9 +353,25 @@ const server = http.createServer(async (req, res) => {
       monitor.checkMarket();
       return send(res, 200, monitor.snapshot());
     }
+    if (url.pathname === '/api/notifications/settings' && req.method === 'POST') {
+      if (!configurationAuthorized(req, res)) return;
+      return send(res, 200, monitor.configureNotifications(await readJson(req)));
+    }
+    if (url.pathname === '/api/notifications/mute' && req.method === 'POST') {
+      if (!configurationAuthorized(req, res)) return;
+      return send(res, 200, monitor.muteMachine(await readJson(req)));
+    }
     if (url.pathname === '/api/notifications/test' && req.method === 'POST') {
       if (!configurationAuthorized(req, res)) return;
       return send(res, 200, await monitor.testNotification());
+    }
+    if (dashboardEvents) {
+      if (!configurationAuthorized(req, res)) return;
+      const token = localAdminAuthorized(req) || (config.appKey && authorized(req)) ? null : cookies(req).gpu_admin;
+      if (!dashboardStreams.open(res, token)) {
+        return send(res, 429, { error: '实时连接数已达上限，请稍后重试' }, undefined, { 'retry-after': '15' });
+      }
+      return;
     }
     if (url.pathname === '/api/dashboard' && req.method === 'GET') {
       if (!configurationAuthorized(req, res)) return;
@@ -372,6 +427,6 @@ server.listen(config.port, config.host, () => {
   monitor.start();
 });
 
-function shutdown() { monitor.stop(); server.close(() => process.exit(0)); }
+function shutdown() { dashboardStreams.stop(); monitor.stop(); server.close(() => process.exit(0)); }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
